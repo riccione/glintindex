@@ -10,7 +10,7 @@ publish = false
 
 [dependencies]
 glintindex-core.workspace = true
-eframe = "0.37"
+eframe = "0.38"
 open.workspace = true
 tracing.workspace = true
 tracing-log.workspace = true
