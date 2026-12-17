@@ -41,7 +41,7 @@ rtf-parser = { workspace = true, optional = true }
 
 [dev-dependencies]
 serde_json = "1.0"
-tempfile = "3"
+tempfile = "3.27"
 criterion = { version = "0.8", features = ["html_reports"] }
 rand = "0.10"
 rand_chacha = "0.10"
