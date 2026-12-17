@@ -13,6 +13,7 @@ use eframe::egui;
 
 use glintindex_core::{ApplicationService, PreviewService, SearchResult};
 
+use crate::preview_job::PreviewDispatcher;
 use crate::preview_model::PreviewModel;
 use crate::search;
 use crate::theme;
@@ -92,9 +93,15 @@ pub struct GlintApp {
     pub selected_index: Option<usize>,
     pub selected_path: Option<PathBuf>,
     pub preview_model: Option<PreviewModel>,
-    /// Background preview generation channel (see [`crate::preview_job`]).
+    /// Monotonic version bumped whenever [`Self::preview_model`] changes.
+    pub preview_model_version: u64,
+    /// Cached egui layout for the current preview model, font size, and theme.
+    pub preview_layout: Option<ui::preview::PreviewLayoutCache>,
+    /// Background preview result channel (see [`crate::preview_job`]).
     pub preview_rx: Option<mpsc::Receiver<(u64, PreviewModel)>>,
+    #[cfg(test)]
     pub preview_tx: Option<mpsc::Sender<(u64, PreviewModel)>>,
+    pub preview_dispatcher: Option<PreviewDispatcher>,
     /// Id of the selection owning the preview; workers tag responses
     /// with it so stale ones are dropped by the drain.
     pub preview_request_id: u64,
@@ -178,6 +185,9 @@ impl GlintApp {
         let mut app = Self {
             preview_service: PreviewService::new(glintindex_core::PreviewConfig {
                 context_lines: preview_context_lines,
+                // The egui preview renders plain text with match highlights,
+                // so running syntect here would only add latency.
+                syntax_highlighting: false,
                 ..Default::default()
             }),
             service,
@@ -189,8 +199,12 @@ impl GlintApp {
             selected_index: None,
             selected_path: None,
             preview_model: None,
+            preview_model_version: 0,
+            preview_layout: None,
             preview_rx: Some(preview_rx),
-            preview_tx: Some(preview_tx),
+            #[cfg(test)]
+            preview_tx: Some(preview_tx.clone()),
+            preview_dispatcher: Some(PreviewDispatcher::new(preview_tx)),
             preview_request_id: 0,
             preview_loading: false,
             status: "Ready".to_string(),
@@ -405,24 +419,33 @@ impl GlintApp {
                 error: None,
                 original_size: 0,
             };
-            self.preview_model = Some(crate::preview_model::build_preview_model(&output));
+            self.set_preview_model(Some(crate::preview_model::build_preview_model(&output)));
             return;
         }
 
-        let content = self.results[index].document.content.clone();
-        let Some(tx) = self.preview_tx.clone() else {
-            tracing::warn!("preview_tx not initialized");
+        // Copy only the prefix preview generation can inspect, not the whole
+        // indexed document.
+        let (content, original_size) = {
+            let content = &self.results[index].document.content;
+            let prefix = glintindex_core::bounded_preview_slice(
+                content,
+                self.preview_service.config().max_file_size,
+            );
+            (prefix.to_string(), content.len())
+        };
+        let Some(dispatcher) = self.preview_dispatcher.clone() else {
+            tracing::warn!("preview dispatcher not initialized");
             return;
         };
         self.preview_loading = true;
-        crate::preview_job::spawn_preview(
+        dispatcher.submit(
             self.preview_request_id,
             self.preview_service.clone(),
             content,
+            original_size,
             path,
             self.query.clone(),
             self.frame_ctx.clone(),
-            tx,
         );
     }
 

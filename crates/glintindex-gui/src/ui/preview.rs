@@ -7,9 +7,10 @@
 //! background for search matches.
 
 use std::ops::Range;
+use std::sync::Arc;
 
 use eframe::egui::{
-    self, FontId,
+    self, Color32, FontId,
     text::{LayoutJob, TextFormat},
 };
 
@@ -21,6 +22,34 @@ use crate::theme::MATCH_BACKGROUND;
 pub const PLACEHOLDER_TEXT: &str = "Select a file to preview";
 /// Placeholder shown while a background preview generation is running.
 pub const LOADING_TEXT: &str = "Loading preview…";
+
+/// Cached layout job for one preview model, theme, and font size.
+pub struct PreviewLayoutCache {
+    model_version: u64,
+    font_size: u32,
+    text_color: Color32,
+    weak_text_color: Color32,
+    pub job: Arc<LayoutJob>,
+}
+
+impl PreviewLayoutCache {
+    fn new(model_version: u64, font_size: u32, visuals: &egui::Visuals, job: LayoutJob) -> Self {
+        Self {
+            model_version,
+            font_size,
+            text_color: visuals.text_color(),
+            weak_text_color: visuals.weak_text_color(),
+            job: Arc::new(job),
+        }
+    }
+
+    fn matches(&self, model_version: u64, font_size: u32, visuals: &egui::Visuals) -> bool {
+        self.model_version == model_version
+            && self.font_size == font_size
+            && self.text_color == visuals.text_color()
+            && self.weak_text_color == visuals.weak_text_color()
+    }
+}
 
 /// Draws the preview panel (action bar + scrollable preview).
 pub fn show(app: &mut GlintApp, ui: &mut egui::Ui) {
@@ -65,13 +94,32 @@ pub fn show(app: &mut GlintApp, ui: &mut egui::Ui) {
 
         ui.separator();
 
-        let font_size = app.service.config().clamped_font_size() as f32;
+        let font_size = app.service.config().clamped_font_size();
         egui::ScrollArea::vertical()
             .id_salt("preview_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| match &app.preview_model {
-                Some(model) => {
-                    let job = to_layout_job(model, font_size, ui.visuals().clone());
+                Some(_) => {
+                    let visuals = ui.visuals();
+                    let cache_valid = app.preview_layout.as_ref().is_some_and(|cache| {
+                        cache.matches(app.preview_model_version, font_size, visuals)
+                    });
+                    if !cache_valid {
+                        let model = app.preview_model.as_ref().expect("matched Some above");
+                        let job = to_layout_job(model, font_size as f32, visuals.clone());
+                        app.preview_layout = Some(PreviewLayoutCache::new(
+                            app.preview_model_version,
+                            font_size,
+                            visuals,
+                            job,
+                        ));
+                    }
+                    let job = Arc::clone(
+                        &app.preview_layout
+                            .as_ref()
+                            .expect("layout cache populated above")
+                            .job,
+                    );
                     ui.add(egui::Label::new(job).selectable(true));
                 }
                 None => {
