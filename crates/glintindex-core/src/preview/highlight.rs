@@ -16,6 +16,40 @@ pub struct HighlightedMatch {
     pub text: String,
 }
 
+/// Pre-lowered query used to cheaply locate matching lines.
+pub(crate) struct MatchQuery {
+    query: String,
+    lowered: Option<String>,
+}
+
+impl MatchQuery {
+    pub(crate) fn new(query: &str) -> Self {
+        let lowered = (!query.is_ascii()).then(|| query.to_lowercase());
+        Self {
+            query: query.to_string(),
+            lowered,
+        }
+    }
+
+    /// Returns whether `line` contains the query, without allocating for
+    /// ASCII queries.
+    pub(crate) fn is_match(&self, line: &str) -> bool {
+        if self.query.is_empty() {
+            return false;
+        }
+        if let Some(lowered) = &self.lowered {
+            return line.to_lowercase().contains(lowered);
+        }
+        line.as_bytes()
+            .windows(self.query.len())
+            .any(|window| window.eq_ignore_ascii_case(self.query.as_bytes()))
+    }
+
+    pub(crate) fn matches(&self, line: &str) -> Vec<HighlightedMatch> {
+        find_matches(line, &self.query)
+    }
+}
+
 /// Highlights search matches in a line of text.
 ///
 /// Returns a list of match positions. The matches are case-insensitive.
