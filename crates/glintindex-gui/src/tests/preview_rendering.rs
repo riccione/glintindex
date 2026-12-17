@@ -5,6 +5,7 @@
 //! The model itself is covered by `preview_model` unit tests.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use eframe::egui::text::LayoutSection;
 use glintindex_core::{Encoding, HighlightedMatch, PreviewLine as CoreLine, PreviewOutput};
@@ -153,6 +154,41 @@ fn test_selection_then_clear_resets_preview() {
     assert!(app.preview_model.is_none(), "cleared query resets preview");
 
     run_ui(&mut app, 1);
+}
+
+#[test]
+fn test_preview_layout_is_reused_across_frames() {
+    let (mut app, _tmp) = setup_test_app();
+    let doc = glintindex_core::Document::new(
+        PathBuf::from("/test/file.txt"),
+        10,
+        std::time::SystemTime::now(),
+        "content".into(),
+    );
+    app.results
+        .push(glintindex_core::SearchResult::new(doc, 1.0, "snip".into()));
+    app.select_result(0);
+    wait_for_preview(&mut app);
+    app.view = crate::app::View::Main;
+
+    run_ui(&mut app, 1);
+    let first = Arc::as_ptr(
+        &app.preview_layout
+            .as_ref()
+            .expect("layout cached after frame")
+            .job,
+    );
+    run_ui(&mut app, 1);
+    let second = Arc::as_ptr(
+        &app.preview_layout
+            .as_ref()
+            .expect("layout still cached")
+            .job,
+    );
+    assert_eq!(first, second, "unchanged preview must reuse its layout job");
+
+    app.invalidate_preview();
+    assert!(app.preview_layout.is_none());
 }
 
 #[test]

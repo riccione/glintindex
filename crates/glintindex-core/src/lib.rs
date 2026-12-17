@@ -20,7 +20,7 @@ pub use model::{Document, IndexedFolder, SearchQuery, SearchResponse, SearchResu
 pub use parser::{DocumentMetadata, DocumentParser, ParseResult, ParserRegistry, PlainTextParser};
 pub use preview::{
     Encoding, EncodingResult, HighlightedMatch, LoadConfig, LoadResult, PreviewConfig, PreviewLine,
-    PreviewOutput, PreviewService, Style, SyntaxHighlighter,
+    PreviewOutput, PreviewService, Style, SyntaxHighlighter, bounded_preview_slice,
 };
 pub use scanner::{FilesystemScanner, NoopReporter, ProgressReporter, ScannerStatistics};
 pub use tasks::{JobId, JobState, JobStatus, JobType, Progress, TaskManager};

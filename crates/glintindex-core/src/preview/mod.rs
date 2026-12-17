@@ -54,7 +54,9 @@ pub mod syntax;
 pub use encoding::{Encoding, EncodingResult};
 pub use highlight::HighlightedMatch;
 pub use loader::{LoadConfig, LoadResult};
-pub use service::{PreviewConfig, PreviewLine, PreviewOutput, PreviewService};
+pub use service::{
+    PreviewConfig, PreviewLine, PreviewOutput, PreviewService, bounded_preview_slice,
+};
 pub use syntax::{HighlightedLine, Style, SyntaxHighlighter};
 
 #[cfg(test)]

@@ -4,6 +4,7 @@
 //! and search match highlighting. The GUI should communicate only
 //! through this service.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -18,6 +19,8 @@ use crate::preview::syntax::{Style, SyntaxHighlighter};
 pub struct PreviewConfig {
     /// Maximum file size for preview in bytes.
     pub max_file_size: u64,
+    /// Whether to run syntect syntax highlighting over selected lines.
+    pub syntax_highlighting: bool,
     /// Number of context lines shown above and below each search match.
     pub context_lines: usize,
     /// Number of leading lines shown when the query is empty or matches
@@ -35,12 +38,22 @@ impl Default for PreviewConfig {
     fn default() -> Self {
         Self {
             max_file_size: 1024 * 1024, // 1 MB
+            syntax_highlighting: true,
             context_lines: 3,
             fallback_lines: 50,
             max_total_lines: 500,
             max_line_chars: 500,
         }
     }
+}
+
+/// Returns the prefix of `text` that preview generation will inspect.
+///
+/// The result is at most `max_file_size` bytes and always ends at a UTF-8
+/// character boundary.
+pub fn bounded_preview_slice(text: &str, max_file_size: u64) -> &str {
+    let cap = usize::try_from(max_file_size).unwrap_or(usize::MAX);
+    truncate_at_char_boundary(text, cap)
 }
 
 /// Returns the longest prefix of `text` that is at most `max` bytes,
@@ -69,6 +82,29 @@ enum CacheKey {
     /// Preview read from disk, validated by size + modification time.
     Disk { len: u64, mtime_ns: Option<u128> },
 }
+
+struct CachedPreview {
+    path: PathBuf,
+    source: CacheKey,
+    query: String,
+    syntax_highlighting: bool,
+    /// Whether context filtering or the total-line cap dropped lines.
+    selection_truncated: bool,
+    output: PreviewOutput,
+}
+
+impl CachedPreview {
+    fn matches(&self, path: &Path, source: &CacheKey, query: &str, syntax: bool) -> bool {
+        self.path == path
+            && &self.source == source
+            && self.query == query
+            && self.syntax_highlighting == syntax
+            && self.output.error.is_none()
+    }
+}
+
+/// Maximum number of finalized previews kept for quick A/B switching.
+const PREVIEW_CACHE_CAPACITY: usize = 8;
 
 /// Hashes the highlight-relevant bytes of `text` for [`CacheKey::Content`].
 fn content_fingerprint(text: &str) -> u64 {
@@ -139,9 +175,9 @@ pub struct PreviewLine {
 pub struct PreviewService {
     config: PreviewConfig,
     syntax_highlighter: Arc<Mutex<SyntaxHighlighter>>,
-    /// Cache for the last preview, keyed by the exact source bytes
-    /// (path + [`CacheKey`]) so neither lookup path can go stale.
-    cache: Arc<Mutex<Option<(PathBuf, CacheKey, PreviewOutput)>>>,
+    /// LRU cache of finalized previews, keyed by path, source bytes,
+    /// query, and highlighting mode.
+    cache: Arc<Mutex<VecDeque<CachedPreview>>>,
 }
 
 impl Clone for PreviewService {
@@ -160,7 +196,7 @@ impl PreviewService {
         Self {
             config,
             syntax_highlighter: Arc::new(Mutex::new(SyntaxHighlighter::new())),
-            cache: Arc::new(Mutex::new(None)),
+            cache: Arc::new(Mutex::new(VecDeque::new())),
         }
     }
 
@@ -171,88 +207,67 @@ impl PreviewService {
 
     /// Generates a preview from pre-extracted text.
     ///
-    /// Performs syntax highlighting and search match highlighting on the
-    /// provided text. Does not access the filesystem, detect encoding,
-    /// or check for binary content — the caller is responsible for
-    /// providing the text to display.
+    /// Selects the context lines for `query` before decorating them, then
+    /// highlights only those lines. Does not access the filesystem, detect
+    /// encoding, or check for binary content — the caller is responsible
+    /// for providing the text to display.
     ///
     /// This is the core rendering pipeline. Use [`load_preview`] when you
     /// need to read a file from disk first, or call this directly when
     /// you already have the text (e.g., from a search result).
     ///
     /// Input beyond [`PreviewConfig::max_file_size`] is cut at a char
-    /// boundary before highlighting and reported via `truncated`.
+    /// boundary before selection and reported via `truncated`.
     pub fn generate_preview(&self, text: &str, path: &Path, query: &str) -> PreviewOutput {
-        // Search results carry the full file content (up to
-        // `indexing.max_file_size_mb`). Bound it to the same cap the disk
-        // loader enforces so syntax highlighting and match scanning stay
-        // proportional to the preview size, not the file size.
-        let original_size = text.len() as u64;
-        let cap = usize::try_from(self.config.max_file_size).unwrap_or(usize::MAX);
-        let bounded = truncate_at_char_boundary(text, cap);
-        let truncated = bounded.len() < text.len();
-        let key = CacheKey::Content(content_fingerprint(bounded));
+        let bounded = bounded_preview_slice(text, self.config.max_file_size);
+        self.generate_preview_prefix(bounded, text.len(), path, query)
+    }
 
-        // Re-highlighting is the expensive part (syntect) — reuse the
-        // cached syntax lines when the exact same bytes were seen.
-        {
-            let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some((cached_path, cached_key, cached_output)) = cache.as_ref()
-                && cached_path == path
-                && *cached_key == key
-                && cached_output.error.is_none()
-            {
-                let mut output = cached_output.clone();
-                // Envelope facts come from *this* input: two texts
-                // can share the bounded slice but differ beyond it.
-                output.original_size = original_size;
-                output.truncated = truncated;
-                self.finalize_preview(&mut output, query);
-                return output;
-            }
+    /// Generates a preview from an already-bounded prefix of a source.
+    ///
+    /// `prefix` must be the start of a document whose full length is
+    /// `original_size`. Callers that copy indexed content on the UI thread
+    /// can use [`bounded_preview_slice`] to copy at most the preview cap
+    /// instead of the whole document.
+    pub fn generate_preview_prefix(
+        &self,
+        prefix: &str,
+        original_size: usize,
+        path: &Path,
+        query: &str,
+    ) -> PreviewOutput {
+        let truncated = prefix.len() < original_size;
+        let key = CacheKey::Content(content_fingerprint(prefix));
+        if let Some(output) = self.cache_lookup(
+            path,
+            &key,
+            query,
+            Some(original_size as u64),
+            Some(truncated),
+        ) {
+            return output;
         }
 
-        let lines = self.highlight_content(bounded, path);
-        let mut output = PreviewOutput {
-            path: path.to_path_buf(),
-            lines,
-            truncated,
-            encoding: Encoding::Utf8,
-            is_binary: false,
-            error: None,
-            original_size,
-        };
-        {
-            let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-            *cache = Some((path.to_path_buf(), key, output.clone()));
-        }
-        self.finalize_preview(&mut output, query);
+        let (mut output, selection_truncated) =
+            self.build_preview(prefix, original_size as u64, truncated, path, query);
+        output.truncated = truncated || selection_truncated;
+        self.cache_store(path, key, query, selection_truncated, output.clone());
         output
     }
 
     /// Loads a file from disk and generates a preview.
     ///
-    /// Reads the file, detects encoding, checks for binary content,
-    /// and delegates to [`generate_preview`] for syntax highlighting
-    /// and search match highlighting. Results are cached to avoid
-    /// redundant file I/O.
+    /// Reads the file, detects encoding, checks for binary content, and
+    /// builds a context-limited preview. Results are cached so unchanged
+    /// files skip both the read and preview generation.
     pub fn load_preview(&self, path: &Path, query: &str) -> PreviewOutput {
         // Check cache first — validated by a cheap stat (size + mtime)
-        // so unchanged files skip both the read and re-highlighting.
-        // The cache stores the full, highlight-free output so each
-        // query gets fresh highlights and context filtering.
+        // so unchanged files skip both the read and preview generation.
         let disk_key = disk_fingerprint(path);
-        if let Some(key) = &disk_key {
-            let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some((cached_path, cached_key, cached_output)) = cache.as_ref()
-                && cached_path == path
-                && cached_key == key
-                && cached_output.error.is_none()
-            {
-                let mut output = cached_output.clone();
-                self.finalize_preview(&mut output, query);
-                return output;
-            }
+        if let Some(key) = &disk_key
+            && let Some(output) = self.cache_lookup(path, key, query, None, None)
+        {
+            return output;
         }
 
         let load_config = LoadConfig {
@@ -285,131 +300,109 @@ impl PreviewService {
             };
         }
 
-        // Build the full, highlight-free output and cache it.
-        let mut output = PreviewOutput {
-            path: path.to_path_buf(),
-            lines: self.highlight_content(&load_result.content, path),
-            truncated: load_result.truncated,
-            encoding: load_result.encoding,
-            is_binary: false,
-            error: None,
-            original_size: load_result.original_size,
-        };
+        let (mut output, selection_truncated) = self.build_preview(
+            &load_result.content,
+            load_result.original_size,
+            load_result.truncated,
+            path,
+            query,
+        );
+        output.encoding = load_result.encoding;
+        output.truncated = load_result.truncated || selection_truncated;
 
         if let Some(key) = disk_key {
-            let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-            *cache = Some((path.to_path_buf(), key, output.clone()));
+            self.cache_store(path, key, query, selection_truncated, output.clone());
         }
-
-        self.finalize_preview(&mut output, query);
         output
     }
 
-    /// Applies search highlights and filters lines to the context window.
-    ///
-    /// This is the per-query pass over a full (unhighlighted) line set.
-    fn finalize_preview(&self, output: &mut PreviewOutput, query: &str) {
-        self.apply_search_highlights(output, query);
-        self.filter_to_context(output, query);
-        self.cap_line_lengths(output);
-    }
+    /// Builds a finalized preview from bounded source text.
+    fn build_preview(
+        &self,
+        bounded: &str,
+        original_size: u64,
+        input_truncated: bool,
+        path: &Path,
+        query: &str,
+    ) -> (PreviewOutput, bool) {
+        let source_lines: Vec<&str> = bounded.lines().collect();
+        let matcher = highlight::MatchQuery::new(query);
+        let (indices, selection_truncated) =
+            self.select_line_indices(&source_lines, &matcher, query);
 
-    /// Truncates overlong lines so renderers lay out a bounded amount of
-    /// text per frame.
-    fn cap_line_lengths(&self, output: &mut PreviewOutput) {
-        let max = self.config.max_line_chars;
-        if max == 0 {
-            return;
-        }
-        for line in &mut output.lines {
-            if line.text.len() <= max {
-                continue;
-            }
-            let cut = truncate_at_char_boundary(&line.text, max).len();
-            // Clamp offsets while the byte prefix is still intact, then
-            // cut the text and append an ellipsis.
-            line.syntax_spans.retain_mut(|span| {
-                if span.0 >= cut {
-                    return false;
+        let highlighted = if self.config.syntax_highlighting && !indices.is_empty() {
+            let highlighter = self
+                .syntax_highlighter
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            Some(highlighter.highlight_lines_selected(bounded, path, &indices))
+        } else {
+            None
+        };
+
+        let mut lines = Vec::with_capacity(indices.len());
+        for (position, &index) in indices.iter().enumerate() {
+            let source_line = source_lines[index];
+            let (spans, text) = match &highlighted {
+                Some(highlighted_lines) => {
+                    let line = &highlighted_lines[position];
+                    (line.spans.clone(), line.text.clone())
                 }
-                span.1 = span.1.min(cut);
-                true
-            });
-            line.match_highlights.retain_mut(|m| {
-                if m.start >= cut {
-                    return false;
-                }
-                m.end = m.end.min(cut);
-                true
-            });
-            line.text.truncate(cut);
-            line.text.push('…');
-            for m in &mut line.match_highlights {
-                if let Some(slice) = line.text.get(m.start..m.end) {
-                    m.text = slice.to_string();
-                }
-            }
-        }
-    }
-
-    /// Highlights file content with syntax highlighting.
-    fn highlight_content(&self, content: &str, path: &Path) -> Vec<PreviewLine> {
-        let highlighter = self
-            .syntax_highlighter
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-
-        let highlighted_lines = highlighter.highlight_lines(content, path);
-
-        highlighted_lines
-            .into_iter()
-            .enumerate()
-            .map(|(i, line)| PreviewLine {
-                line_number: i + 1,
-                text: line.text,
-                syntax_spans: line.spans,
-                match_highlights: Vec::new(),
-            })
-            .collect()
-    }
-
-    /// Applies search match highlights to preview output.
-    fn apply_search_highlights(&self, output: &mut PreviewOutput, query: &str) {
-        if query.is_empty() {
-            return;
+                None => (Vec::new(), source_line.to_string()),
+            };
+            let mut line = PreviewLine {
+                line_number: index + 1,
+                text,
+                syntax_spans: spans,
+                match_highlights: if query.is_empty() {
+                    Vec::new()
+                } else {
+                    matcher.matches(source_line)
+                },
+            };
+            self.cap_line_length(&mut line);
+            lines.push(line);
         }
 
-        for line in &mut output.lines {
-            let matches = highlight::find_matches(&line.text, query);
-            line.match_highlights = matches;
-        }
+        (
+            PreviewOutput {
+                path: path.to_path_buf(),
+                lines,
+                truncated: input_truncated || selection_truncated,
+                encoding: Encoding::Utf8,
+                is_binary: false,
+                error: None,
+                original_size,
+            },
+            selection_truncated,
+        )
     }
 
-    /// Filters preview lines to a context window around search matches.
-    ///
-    /// With a non-empty query that matches at least one line, keeps only
-    /// matched lines plus [`PreviewConfig::context_lines`] above and below,
-    /// merging overlapping windows and preserving original line numbers.
-    /// When the query is empty or matches nothing literally (e.g. prefix
-    /// or fuzzy index hits), falls back to the first
-    /// [`PreviewConfig::fallback_lines`] lines. The total number of lines
-    /// is capped at [`PreviewConfig::max_total_lines`]. Sets `truncated`
-    /// when lines are dropped.
-    fn filter_to_context(&self, output: &mut PreviewOutput, query: &str) {
-        let total = output.lines.len();
+    /// Chooses the line indices that make up the preview.
+    fn select_line_indices(
+        &self,
+        lines: &[&str],
+        matcher: &highlight::MatchQuery,
+        query: &str,
+    ) -> (Vec<usize>, bool) {
+        let total = lines.len();
         if total == 0 {
-            return;
+            return (Vec::new(), false);
         }
+        let cap = self.config.max_total_lines;
 
-        let matched: Vec<usize> = output
-            .lines
-            .iter()
-            .enumerate()
-            .filter(|(_, line)| !line.match_highlights.is_empty())
-            .map(|(i, _)| i)
-            .collect();
+        let matched: Vec<usize> = if query.is_empty() {
+            Vec::new()
+        } else {
+            lines
+                .iter()
+                .enumerate()
+                .filter(|(_, line)| matcher.is_match(line))
+                .map(|(i, _)| i)
+                .collect()
+        };
 
-        let selected: Vec<usize> = if !query.is_empty() && !matched.is_empty() {
+        let (selected, count) = if !query.is_empty() && !matched.is_empty() {
             let ctx = self.config.context_lines;
             let mut keep = vec![false; total];
             for &i in &matched {
@@ -417,43 +410,112 @@ impl PreviewService {
                 let end = (i + ctx).min(total - 1);
                 keep[start..=end].fill(true);
             }
-            keep.iter()
-                .copied()
-                .enumerate()
-                .filter(|&(_, keep)| keep)
-                .map(|(i, _)| i)
-                .collect()
+            let count = keep.iter().filter(|&&keep| keep).count();
+            let mut selected = Vec::with_capacity(cap.min(count));
+            for (i, &keep) in keep.iter().enumerate() {
+                if keep && selected.len() < cap {
+                    selected.push(i);
+                }
+            }
+            (selected, count)
         } else {
             // Empty query or no literal match: leading lines only.
-            let limit = self.config.fallback_lines.min(total);
-            (0..limit).collect()
+            let count = self.config.fallback_lines.min(total);
+            let selected: Vec<usize> = (0..count.min(cap)).collect();
+            (selected, count)
         };
 
-        let cap = self.config.max_total_lines;
-        let truncated = selected.len() < total || selected.len() > cap;
-        if !truncated {
-            // Already contiguous from line 1 — nothing to filter.
+        let truncated = count < total || count > cap;
+        (selected, truncated)
+    }
+
+    /// Truncates an overlong line so renderers lay out a bounded amount of
+    /// text per frame, clamping offsets to the retained byte prefix.
+    fn cap_line_length(&self, line: &mut PreviewLine) {
+        let max = self.config.max_line_chars;
+        if max == 0 || line.text.len() <= max {
             return;
         }
-
-        let mut keep = vec![false; total];
-        for &i in selected.iter().take(cap) {
-            keep[i] = true;
+        let cut = truncate_at_char_boundary(&line.text, max).len();
+        line.syntax_spans.retain_mut(|span| {
+            if span.0 >= cut {
+                return false;
+            }
+            span.1 = span.1.min(cut);
+            true
+        });
+        line.match_highlights.retain_mut(|m| {
+            if m.start >= cut {
+                return false;
+            }
+            m.end = m.end.min(cut);
+            true
+        });
+        line.text.truncate(cut);
+        line.text.push('…');
+        for m in &mut line.match_highlights {
+            if let Some(slice) = line.text.get(m.start..m.end) {
+                m.text = slice.to_string();
+            }
         }
-        let all = std::mem::take(&mut output.lines);
-        output.lines = all
-            .into_iter()
-            .enumerate()
-            .filter(|(i, _)| keep[*i])
-            .map(|(_, line)| line)
-            .collect();
-        output.truncated = output.truncated || truncated;
+    }
+
+    fn cache_lookup(
+        &self,
+        path: &Path,
+        source: &CacheKey,
+        query: &str,
+        original_size: Option<u64>,
+        input_truncated: Option<bool>,
+    ) -> Option<PreviewOutput> {
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let position = cache.iter().position(|entry| {
+            entry.matches(path, source, query, self.config.syntax_highlighting)
+        })?;
+        let entry = cache.remove(position)?;
+        let mut output = entry.output.clone();
+        if let Some(original_size) = original_size {
+            output.original_size = original_size;
+        }
+        if let Some(input_truncated) = input_truncated {
+            output.truncated = input_truncated || entry.selection_truncated;
+        }
+        cache.push_back(entry);
+        Some(output)
+    }
+
+    fn cache_store(
+        &self,
+        path: &Path,
+        source: CacheKey,
+        query: &str,
+        selection_truncated: bool,
+        output: PreviewOutput,
+    ) {
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(position) = cache
+            .iter()
+            .position(|entry| entry.matches(path, &source, query, self.config.syntax_highlighting))
+        {
+            cache.remove(position);
+        }
+        while cache.len() >= PREVIEW_CACHE_CAPACITY {
+            cache.pop_front();
+        }
+        cache.push_back(CachedPreview {
+            path: path.to_path_buf(),
+            source,
+            query: query.to_string(),
+            syntax_highlighting: self.config.syntax_highlighting,
+            selection_truncated,
+            output,
+        });
     }
 
     /// Clears the preview cache.
     pub fn clear_cache(&self) {
         let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        *cache = None;
+        cache.clear();
     }
 
     /// Returns the current configuration.
@@ -571,7 +633,7 @@ mod tests {
 
         // Cache should be empty now
         let cache = service.cache.lock().unwrap();
-        assert!(cache.is_none());
+        assert!(cache.is_empty());
     }
 
     #[test]
@@ -885,8 +947,8 @@ mod tests {
         // without re-running syntax highlighting.
         {
             let mut cache = service.cache.lock().unwrap();
-            let (_, _, output) = cache.as_mut().expect("entry cached after first call");
-            output.lines[0].text = "POISON".to_string();
+            let entry = cache.back_mut().expect("entry cached after first call");
+            entry.output.lines[0].text = "POISON".to_string();
         }
 
         let second = service.generate_preview("hello world", path, "");
@@ -946,6 +1008,86 @@ mod tests {
             second.lines.iter().any(|l| l.text.contains("second")),
             "changed file must re-read, not serve stale lines"
         );
+    }
+
+    #[test]
+    fn plain_preview_skips_syntax_spans() {
+        let service = PreviewService::new(PreviewConfig {
+            syntax_highlighting: false,
+            ..Default::default()
+        });
+        let output = service.generate_preview("fn main() {}", Path::new("test.rs"), "main");
+
+        assert_eq!(output.lines.len(), 1);
+        assert!(output.lines[0].syntax_spans.is_empty());
+        assert!(!output.lines[0].match_highlights.is_empty());
+    }
+
+    #[test]
+    fn preview_only_highlights_selected_lines() {
+        let service = PreviewService::with_default_config();
+        let content = (1..=200)
+            .map(|i| {
+                if i == 120 {
+                    format!("let needle_{i} = 1;")
+                } else {
+                    format!("let other_{i} = 0;")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let output = service.generate_preview(&content, Path::new("test.rs"), "needle_120");
+
+        assert_eq!(output.lines.len(), 7);
+        assert_eq!(output.lines[0].line_number, 117);
+        assert!(
+            output
+                .lines
+                .iter()
+                .all(|line| !line.syntax_spans.is_empty())
+        );
+    }
+
+    #[test]
+    fn generate_preview_prefix_copies_bounded_source_metadata() {
+        let config = PreviewConfig {
+            max_file_size: 16,
+            syntax_highlighting: false,
+            ..Default::default()
+        };
+        let service = PreviewService::new(config);
+        let content = "alpha\nbeta\ngamma\ndelta\n";
+        let prefix = bounded_preview_slice(content, 16);
+        let output = service.generate_preview_prefix(prefix, content.len(), Path::new("a.txt"), "");
+
+        assert!(output.truncated);
+        assert_eq!(output.original_size, content.len() as u64);
+    }
+
+    #[test]
+    fn preview_cache_keeps_recent_entries_up_to_capacity() {
+        let service = PreviewService::with_default_config();
+        for i in 0..PREVIEW_CACHE_CAPACITY + 2 {
+            let path = PathBuf::from(format!("file_{i}.txt"));
+            let content = if i == 0 {
+                "alpha content".to_string()
+            } else {
+                format!("file {i} content")
+            };
+            service.generate_preview(&content, &path, "");
+        }
+        let cache = service.cache.lock().unwrap();
+        assert_eq!(cache.len(), PREVIEW_CACHE_CAPACITY);
+        assert!(
+            cache
+                .iter()
+                .all(|entry| entry.path != Path::new("file_0.txt"))
+        );
+
+        // The most recent entries remain cached and return their own text.
+        drop(cache);
+        let recent = service.generate_preview("file 9 content", Path::new("file_9.txt"), "");
+        assert_eq!(recent.lines[0].text, "file 9 content");
     }
 
     #[test]
