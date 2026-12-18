@@ -63,6 +63,7 @@ pub fn run() -> anyhow::Result<()> {
         Command::Rebuild => commands::rebuild::execute(&config_path),
         Command::Config => commands::config::execute(&config_path),
         Command::Folders(args) => commands::folders::execute(&config_path, args.command),
+        Command::Formats(args) => commands::formats::execute(&config_path, args.command),
         Command::Clear(args) => commands::clear::execute(&config_path, args),
     }
 }
