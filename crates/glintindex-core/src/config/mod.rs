@@ -6,6 +6,7 @@
 
 pub mod defaults;
 pub mod extensions;
+pub mod ignore;
 pub mod loader;
 pub mod paths;
 
@@ -16,4 +17,5 @@ pub use config::{AppConfig, IndexingSettings, LoggingSettings, PaginationSetting
 pub use extensions::{
     ExtensionSelection, builtin_extensions, normalize_extension, sanitize_extensions,
 };
+pub use ignore::{IgnoreMatcher, sanitize_ignore_patterns, validate_ignore_pattern};
 pub use paths::AppPaths;
