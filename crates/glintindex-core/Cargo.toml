@@ -29,6 +29,7 @@ tracing-subscriber.workspace = true
 tracing-appender.workspace = true
 tantivy.workspace = true
 walkdir.workspace = true
+globset.workspace = true
 syntect.workspace = true
 rusqlite.workspace = true
 

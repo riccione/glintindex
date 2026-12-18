@@ -5,7 +5,7 @@ use std::time::UNIX_EPOCH;
 
 use walkdir::WalkDir;
 
-use crate::config::ExtensionSelection;
+use crate::config::{ExtensionSelection, IgnoreMatcher};
 use crate::error::Result;
 use crate::index::IndexService;
 use crate::model::Document;
@@ -13,7 +13,6 @@ use crate::parser::ParserRegistry;
 use crate::parser::trait_impl::DocumentParser;
 use crate::traits::DocumentIndexer;
 
-use super::ignore::IgnoreRules;
 use super::parser;
 use super::progress::{NoopReporter, ProgressReporter};
 use super::statistics::ScannerStatistics;
@@ -46,7 +45,7 @@ use super::statistics::ScannerStatistics;
 /// ```
 pub struct FilesystemScanner<'a> {
     index_service: &'a IndexService,
-    ignore_rules: IgnoreRules,
+    ignore_rules: IgnoreMatcher,
     extensions: ExtensionSelection,
     parser_registry: ParserRegistry,
     reporter: &'a dyn ProgressReporter,
@@ -60,7 +59,7 @@ impl<'a> FilesystemScanner<'a> {
     pub fn new(index_service: &'a IndexService) -> Self {
         Self {
             index_service,
-            ignore_rules: IgnoreRules::new(),
+            ignore_rules: IgnoreMatcher::with_defaults(&[]),
             extensions: ExtensionSelection::builtin(),
             parser_registry: ParserRegistry::new(),
             reporter: &NoopReporter,
@@ -74,7 +73,7 @@ impl<'a> FilesystemScanner<'a> {
     pub fn with_custom_ignores(index_service: &'a IndexService, custom: &[String]) -> Self {
         Self {
             index_service,
-            ignore_rules: IgnoreRules::with_custom(custom),
+            ignore_rules: IgnoreMatcher::with_defaults(custom),
             extensions: ExtensionSelection::builtin(),
             parser_registry: ParserRegistry::new(),
             reporter: &NoopReporter,
@@ -149,6 +148,7 @@ impl<'a> FilesystemScanner<'a> {
         let mut docs_since_commit = 0usize;
         let mut seen_paths: HashSet<String> = HashSet::new();
         let ignore_rules = self.ignore_rules.clone();
+        let scan_root = directory.to_path_buf();
 
         self.reporter
             .on_operation_started("Scanning directories...");
@@ -157,12 +157,15 @@ impl<'a> FilesystemScanner<'a> {
             .follow_links(true)
             .into_iter()
             .filter_entry(move |entry| {
-                if entry.file_type().is_dir()
-                    && let Some(name) = entry.file_name().to_str()
-                {
-                    return !ignore_rules.should_ignore_dir(name);
+                // Explicitly configured roots are always scanned even if
+                // their own name matches a hidden/broad ignore pattern.
+                if entry.path() == scan_root {
+                    return true;
                 }
-                true
+                let Some(name) = entry.file_name().to_str() else {
+                    return true;
+                };
+                !ignore_rules.should_ignore_name(name, entry.file_type().is_dir())
             });
 
         for entry in walker {
@@ -673,6 +676,68 @@ mod tests {
         // Binary file is indexed as metadata-only (not skipped)
         assert_eq!(stats.files_indexed, 2);
         assert_eq!(stats.files_failed, 0);
+    }
+
+    #[test]
+    fn wildcard_ignore_patterns_skip_files_and_directories() {
+        let (tmp, root) = setup_test_dir();
+        fs::create_dir(root.join(".hidden")).unwrap();
+        fs::write(root.join(".hidden/inside.txt"), "hidden dir").unwrap();
+        fs::write(root.join(".secret.txt"), "hidden file").unwrap();
+        fs::write(root.join("hidden.txt"), "matched file").unwrap();
+        fs::write(root.join("skip.tmp"), "temporary").unwrap();
+        fs::write(root.join("keep.txt"), "kept").unwrap();
+
+        let service = create_index_service(&tmp);
+        let patterns = vec![
+            ".*/".to_string(),
+            "hidden*".to_string(),
+            "*.tmp".to_string(),
+        ];
+        let scanner = FilesystemScanner::with_custom_ignores(&service, &patterns);
+        let stats = scanner.scan_directory(&root).unwrap();
+
+        assert_eq!(stats.files_indexed, 2);
+        assert_eq!(stats.files_discovered, 2);
+    }
+
+    #[test]
+    fn dot_star_ignores_hidden_files_and_dirs_but_not_scan_root() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join(".hidden-root");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join(".secret.txt"), "secret").unwrap();
+        fs::write(root.join("keep.txt"), "kept").unwrap();
+        fs::create_dir(root.join(".cache")).unwrap();
+        fs::write(root.join(".cache/data.txt"), "cached").unwrap();
+
+        let service = create_index_service(&tmp);
+        let patterns = vec![".*".to_string()];
+        let stats = FilesystemScanner::with_custom_ignores(&service, &patterns)
+            .scan_directory(&root)
+            .unwrap();
+
+        assert_eq!(stats.files_indexed, 1);
+        assert_eq!(stats.files_discovered, 1);
+    }
+
+    #[test]
+    fn rescan_prunes_newly_ignored_files() {
+        let (tmp, root) = setup_test_dir();
+        fs::write(root.join("keep.txt"), "kept").unwrap();
+        fs::write(root.join("secret.txt"), "secret").unwrap();
+
+        let service = create_index_service(&tmp);
+        let first = FilesystemScanner::new(&service)
+            .scan_directory(&root)
+            .unwrap();
+        assert_eq!(first.files_indexed, 2);
+
+        let second = FilesystemScanner::with_custom_ignores(&service, &["secret*".to_string()])
+            .scan_directory(&root)
+            .unwrap();
+        assert_eq!(second.files_removed, 1);
+        assert_eq!(second.files_discovered, 1);
     }
 
     #[test]

@@ -282,9 +282,9 @@ impl AppConfig {
         self.indexed_folders.iter().filter(|f| f.enabled).collect()
     }
 
-    /// Returns `true` if the given folder name should be ignored.
+    /// Returns `true` if the given directory name matches an ignore pattern.
     pub fn is_ignored(&self, name: &str) -> bool {
-        self.ignored_folders.iter().any(|i| i == name)
+        super::ignore::IgnoreMatcher::new(&self.ignored_folders).should_ignore_name(name, true)
     }
 
     /// Adds a query to the recent searches list.

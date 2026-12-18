@@ -4,11 +4,10 @@ use std::time::UNIX_EPOCH;
 
 use notify::{Event as NotifyEvent, RecommendedWatcher, RecursiveMode, Watcher};
 
-use crate::config::ExtensionSelection;
+use crate::config::{ExtensionSelection, IgnoreMatcher};
 use crate::error::{GlintIndexError, Result};
 use crate::index::IndexService;
 use crate::model::Document;
-use crate::scanner::ignore::IgnoreRules;
 use crate::traits::DocumentIndexer;
 
 use super::events::WatchEvent;
@@ -49,7 +48,7 @@ pub struct FileWatcher {
     event_rx: Arc<Mutex<mpsc::Receiver<WatchEvent>>>,
     index_service: Arc<Mutex<IndexService>>,
     watched_dirs: Vec<PathBuf>,
-    ignore_rules: IgnoreRules,
+    ignore_rules: IgnoreMatcher,
     extensions: ExtensionSelection,
 }
 
@@ -71,7 +70,7 @@ impl FileWatcher {
             event_rx: Arc::new(Mutex::new(event_rx)),
             index_service,
             watched_dirs: Vec::new(),
-            ignore_rules: IgnoreRules::new(),
+            ignore_rules: IgnoreMatcher::with_defaults(&[]),
             extensions: ExtensionSelection::builtin(),
         })
     }
@@ -94,7 +93,7 @@ impl FileWatcher {
             event_rx: Arc::new(Mutex::new(event_rx)),
             index_service,
             watched_dirs: Vec::new(),
-            ignore_rules: IgnoreRules::with_custom(custom_ignores),
+            ignore_rules: IgnoreMatcher::with_defaults(custom_ignores),
             extensions: ExtensionSelection::builtin(),
         })
     }
@@ -332,12 +331,27 @@ impl FileWatcher {
         Ok(())
     }
 
-    /// Returns `true` if the given path is inside an ignored directory.
+    /// Returns `true` if the path or one of its parent directories is ignored.
     fn should_ignore_path(&self, path: &Path) -> bool {
-        path.ancestors()
-            .filter_map(|a| a.file_name())
-            .filter_map(|n| n.to_str())
-            .any(|name| self.ignore_rules.should_ignore_dir(name))
+        // Only inspect components below a watched root. Ancestors above the
+        // root (for example a hidden home directory) are not eligible.
+        let relative = self
+            .watched_dirs
+            .iter()
+            .filter_map(|root| path.strip_prefix(root).ok())
+            .max_by_key(|rel| rel.components().count())
+            .unwrap_or(path);
+        let components: Vec<&str> = relative
+            .components()
+            .filter_map(|component| component.as_os_str().to_str())
+            .collect();
+        components.iter().enumerate().any(|(index, name)| {
+            // The final component may be a file or directory; ancestors are
+            // always directories. Deleted paths no longer exist, so
+            // `is_dir()` is false and only file matching applies.
+            let is_dir = index + 1 < components.len() || path.is_dir();
+            self.ignore_rules.should_ignore_name(name, is_dir)
+        })
     }
 }
 
@@ -608,6 +622,33 @@ mod tests {
         let event = WatchEvent::Created(scan_dir.join("data.txt"));
         let result = watcher.process_event(&event);
         assert!(result.is_ok());
+    }
+
+    #[test]
+    fn should_ignore_path_supports_wildcards_and_directory_only_rules() {
+        let (tmp, service) = setup();
+        let scan = tmp.path().join("scan");
+        fs::create_dir_all(scan.join(".hidden")).unwrap();
+        fs::write(scan.join(".secret.txt"), "secret").unwrap();
+
+        let mut hidden_dirs =
+            FileWatcher::with_custom_ignores(service.clone(), &[".*/".to_string()]).unwrap();
+        hidden_dirs.watch_dir(&scan).unwrap();
+        assert!(hidden_dirs.should_ignore_path(&scan.join(".hidden")));
+        assert!(hidden_dirs.should_ignore_path(&scan.join(".hidden/file.txt")));
+        assert!(!hidden_dirs.should_ignore_path(&scan.join(".secret.txt")));
+
+        let mut all_hidden =
+            FileWatcher::with_custom_ignores(service, &[".*".to_string()]).unwrap();
+        all_hidden.watch_dir(&scan).unwrap();
+        assert!(all_hidden.should_ignore_path(&scan.join(".secret.txt")));
+        assert!(!all_hidden.should_ignore_path(&scan.join("visible.txt")));
+
+        // A watched root whose own name is hidden remains protected.
+        let hidden_root = tmp.path().join(".hidden-root");
+        fs::create_dir(&hidden_root).unwrap();
+        all_hidden.watch_dir(&hidden_root).unwrap();
+        assert!(!all_hidden.should_ignore_path(&hidden_root.join("visible.txt")));
     }
 
     #[test]

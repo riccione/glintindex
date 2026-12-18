@@ -318,29 +318,50 @@ fn indexed_folders_page(app: &mut GlintApp, ui: &mut egui::Ui) {
     ui.weak("Changes are saved immediately.");
 }
 
-// ── Ignored Folders ────────────────────────────────────────────
+// ── Ignored Patterns ───────────────────────────────────────────
 
 fn ignored_folders_page(app: &mut GlintApp, ui: &mut egui::Ui) {
-    page_header(ui, "Ignored Folders");
+    page_header(ui, "Ignored Patterns");
 
-    let mut new_name = String::new();
+    ui.weak(
+        "Exclude files or directories by name at any depth. Wildcards are supported: \
+         .* matches hidden names, *.tmp matches temporary files, and a trailing / \
+         restricts a pattern to directories (for example .*/).",
+    );
+    ui.add_space(8.0);
+
+    let mut submit = false;
     ui.horizontal(|ui| {
-        let response =
-            ui.add(egui::TextEdit::singleline(&mut new_name).hint_text("Folder name to ignore"));
-        let submitted = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        if ui.button("Add").clicked() || submitted {
-            let name = new_name.trim().to_string();
-            if !name.is_empty() {
-                let _ = app.service.add_ignored_folder(name);
+        let response = ui.add(
+            egui::TextEdit::singleline(&mut app.ignored_pattern_draft)
+                .hint_text("Name or wildcard pattern, e.g. .*"),
+        );
+        submit |= response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        submit |= ui.button("Add").clicked();
+    });
+    if submit {
+        let input = app.ignored_pattern_draft.trim().to_string();
+        if input.is_empty() {
+            app.ignored_pattern_error = Some("Enter a name or pattern to ignore.".to_string());
+        } else {
+            match app.service.add_ignored_folder(input) {
+                Ok(()) => {
+                    app.ignored_pattern_draft.clear();
+                    app.ignored_pattern_error = None;
+                }
+                Err(err) => app.ignored_pattern_error = Some(err.to_string()),
             }
         }
-    });
+    }
+    if let Some(error) = &app.ignored_pattern_error {
+        ui.colored_label(ui.visuals().error_fg_color, error);
+    }
 
     ui.add_space(8.0);
 
     let names: Vec<String> = app.service.ignored_folders().to_vec();
     if names.is_empty() {
-        ui.weak("No ignored folder names.");
+        ui.weak("No ignore patterns configured.");
         return;
     }
 
@@ -348,13 +369,16 @@ fn ignored_folders_page(app: &mut GlintApp, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.label(&name);
             if ui.small_button("Remove").clicked() {
-                let _ = app.service.remove_ignored_folder(&name);
+                match app.service.remove_ignored_folder(&name) {
+                    Ok(()) => app.ignored_pattern_error = None,
+                    Err(err) => app.ignored_pattern_error = Some(err.to_string()),
+                }
             }
         });
     }
 
     ui.add_space(8.0);
-    ui.weak("Changes are saved immediately.");
+    ui.weak("Changes are saved immediately and apply on the next index scan.");
 }
 
 // ── File Formats ───────────────────────────────────────────────
