@@ -292,7 +292,9 @@ glintindex
 
 Access settings via the Settings button in the toolbar:
 
-- **General**: Configure indexed and ignored folders
+- **General**: Application information and fuzzy-search setting
+- **Indexed Folders**: Add, remove, enable, or disable indexed folders
+- **Ignored Patterns**: Exclude files or directories by exact name or wildcard (`.*` for hidden names, `*.tmp`, `.*/` for hidden directories only)
 - **Appearance**: Theme selection, font size (8-32pt)
 - **File Formats**: Enable or disable built-in formats, add custom text extensions, reset defaults, and trigger re-indexing
 - **Index**: Toggle startup indexing, trigger index/rebuild/clear actions, and view indexed document/folder counts, total index size, index location, and last indexing run details
@@ -313,6 +315,8 @@ indexed_folders = [
   { path = "/home/user/docs", enabled = true },
 ]
 
+# Exact names or glob patterns matched against file and directory names.
+# A trailing "/" restricts the pattern to directories.
 ignored_folders = [".git", ".svn", ".hg", "node_modules", "__pycache__", ".DS_Store"]
 
 # File extensions to index (without a leading dot). Missing in older configs,
