@@ -40,16 +40,18 @@ pub enum SettingsPage {
     Appearance,
     IndexedFolders,
     IgnoredFolders,
+    FileFormats,
     Index,
     About,
 }
 
 impl SettingsPage {
-    pub const ALL: [SettingsPage; 6] = [
+    pub const ALL: [SettingsPage; 7] = [
         SettingsPage::General,
         SettingsPage::Appearance,
         SettingsPage::IndexedFolders,
         SettingsPage::IgnoredFolders,
+        SettingsPage::FileFormats,
         SettingsPage::Index,
         SettingsPage::About,
     ];
@@ -60,6 +62,7 @@ impl SettingsPage {
             Self::Appearance => "Appearance",
             Self::IndexedFolders => "Indexed Folders",
             Self::IgnoredFolders => "Ignored Folders",
+            Self::FileFormats => "File Formats",
             Self::Index => "Index",
             Self::About => "About",
         }
@@ -136,6 +139,10 @@ pub struct GlintApp {
     /// Empty-state first-index in progress (buttons disabled).
     pub empty_indexing: bool,
     pub empty_error: Option<String>,
+    /// Draft input for adding a custom file extension in settings.
+    pub format_extension_draft: String,
+    /// Validation or persistence error from the last file-format edit.
+    pub format_error: Option<String>,
 
     // ── Appearance ────────────────────────────────────────────
     /// Last applied `(theme, font_size)`; `None` forces a re-apply.
@@ -224,6 +231,8 @@ impl GlintApp {
             statistics,
             empty_indexing: false,
             empty_error: None,
+            format_extension_draft: String::new(),
+            format_error: None,
             applied_theme: None,
             font_size_draft: None,
             last_measured_width: None,

@@ -62,6 +62,7 @@ fn test_settings_page_labels() {
             "Appearance",
             "Indexed Folders",
             "Ignored Folders",
+            "File Formats",
             "Index",
             "About"
         ]
