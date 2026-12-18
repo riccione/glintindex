@@ -42,19 +42,17 @@ pub enum SettingsPage {
     IgnoredFolders,
     FileFormats,
     Index,
-    Stats,
     About,
 }
 
 impl SettingsPage {
-    pub const ALL: [SettingsPage; 8] = [
+    pub const ALL: [SettingsPage; 7] = [
         SettingsPage::General,
         SettingsPage::Appearance,
         SettingsPage::IndexedFolders,
         SettingsPage::IgnoredFolders,
         SettingsPage::FileFormats,
         SettingsPage::Index,
-        SettingsPage::Stats,
         SettingsPage::About,
     ];
 
@@ -66,7 +64,6 @@ impl SettingsPage {
             Self::IgnoredFolders => "Ignored Folders",
             Self::FileFormats => "File Formats",
             Self::Index => "Index",
-            Self::Stats => "Stats",
             Self::About => "About",
         }
     }

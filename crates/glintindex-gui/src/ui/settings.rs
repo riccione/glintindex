@@ -47,7 +47,7 @@ pub fn show(app: &mut GlintApp, ui: &mut egui::Ui) {
                     .clicked()
                 {
                     app.settings_page = page;
-                    if page == SettingsPage::Stats {
+                    if page == SettingsPage::Index {
                         app.refresh_statistics();
                     }
                     if page != SettingsPage::Appearance {
@@ -72,7 +72,6 @@ pub fn show(app: &mut GlintApp, ui: &mut egui::Ui) {
             SettingsPage::IgnoredFolders => ignored_folders_page(app, ui),
             SettingsPage::FileFormats => file_formats_page(app, ui),
             SettingsPage::Index => index_page(app, ui),
-            SettingsPage::Stats => stats_page(app, ui),
             SettingsPage::About => about_page(ui),
         });
     });
@@ -526,17 +525,21 @@ fn index_page(app: &mut GlintApp, ui: &mut egui::Ui) {
             }
         });
     }
-}
 
-// ── Stats ──────────────────────────────────────────────────────
-
-fn stats_page(app: &mut GlintApp, ui: &mut egui::Ui) {
-    page_header(ui, "Stats");
-
-    if ui.button("Refresh").clicked() {
+    ui.add_space(8.0);
+    ui.separator();
+    ui.add_space(8.0);
+    let mut refresh = false;
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Statistics").strong());
+        if ui.small_button("Refresh").clicked() {
+            refresh = true;
+        }
+    });
+    if refresh {
         app.refresh_statistics();
     }
-    ui.add_space(8.0);
+    ui.add_space(4.0);
 
     let Some(stats) = &app.statistics else {
         ui.weak("Statistics unavailable.");
@@ -556,9 +559,29 @@ fn stats_page(app: &mut GlintApp, ui: &mut egui::Ui) {
         &app.service.index_path().display().to_string(),
     );
 
-    if let Some(last) = &stats.last_indexing_result {
+    if let Some(progress) = &app.last_job_progress {
         ui.add_space(8.0);
-        ui.separator();
+        ui.label(RichText::new("Last indexing run").strong());
+        stat_row(ui, "Files indexed", progress.files_indexed);
+        stat_row(ui, "Files re-indexed", progress.files_reindexed);
+        stat_row(ui, "Files skipped", progress.files_unchanged);
+        if progress.files_removed > 0 {
+            stat_row(ui, "Files removed", progress.files_removed);
+        }
+        if progress.files_failed > 0 {
+            stat_row(ui, "Files failed", progress.files_failed);
+        }
+        if progress.parser_errors > 0 || progress.parser_panics > 0 {
+            ui.add_space(4.0);
+            ui.label(RichText::new("Parser issues").strong());
+            if progress.parser_errors > 0 {
+                stat_row(ui, "Parser errors", progress.parser_errors);
+            }
+            if progress.parser_panics > 0 {
+                stat_row(ui, "Parser panics", progress.parser_panics);
+            }
+        }
+    } else if let Some(last) = &stats.last_indexing_result {
         ui.add_space(8.0);
         ui.label(RichText::new("Last indexing run").strong());
         stat_row(ui, "Files indexed", last.files_indexed);
@@ -566,7 +589,7 @@ fn stats_page(app: &mut GlintApp, ui: &mut egui::Ui) {
         stat_row(ui, "Files skipped", last.files_skipped);
         stat_row(ui, "Files failed", last.files_failed);
         if last.parser_errors > 0 || last.parser_panics > 0 {
-            ui.add_space(8.0);
+            ui.add_space(4.0);
             ui.label(RichText::new("Parser issues").strong());
             if last.parser_errors > 0 {
                 stat_row(ui, "Parser errors", last.parser_errors);
