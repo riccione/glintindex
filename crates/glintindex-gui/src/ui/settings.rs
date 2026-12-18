@@ -67,6 +67,7 @@ pub fn show(app: &mut GlintApp, ui: &mut egui::Ui) {
             SettingsPage::Appearance => appearance_page(app, ui),
             SettingsPage::IndexedFolders => indexed_folders_page(app, ui),
             SettingsPage::IgnoredFolders => ignored_folders_page(app, ui),
+            SettingsPage::FileFormats => file_formats_page(app, ui),
             SettingsPage::Index => index_page(app, ui),
             SettingsPage::About => about_page(ui),
         });
@@ -347,6 +348,136 @@ fn ignored_folders_page(app: &mut GlintApp, ui: &mut egui::Ui) {
                 let _ = app.service.remove_ignored_folder(&name);
             }
         });
+    }
+
+    ui.add_space(8.0);
+    ui.weak("Changes are saved immediately.");
+}
+
+// ── File Formats ───────────────────────────────────────────────
+
+fn file_formats_page(app: &mut GlintApp, ui: &mut egui::Ui) {
+    page_header(ui, "File Formats");
+
+    ui.weak(
+        "Choose which file extensions are indexed. Extensions without a built-in \
+         parser are read as plain text; binary files are still skipped.",
+    );
+    ui.weak("Changes apply on the next indexing run.");
+    ui.add_space(8.0);
+
+    let enabled = app.service.indexed_extensions().to_vec();
+    let supported = app.service.supported_extensions();
+
+    ui.horizontal(|ui| {
+        if ui.button("Reset to Defaults").clicked() {
+            match app.service.reset_indexed_extensions() {
+                Ok(()) => app.format_error = None,
+                Err(err) => app.format_error = Some(err.to_string()),
+            }
+        }
+        let can_index = app.service.has_enabled_folders() && !app.service.is_indexing();
+        if ui
+            .add_enabled(can_index, egui::Button::new("Re-index Now"))
+            .clicked()
+        {
+            app.start_index_job(IndexJob::IndexAll);
+        }
+        if app.service.is_indexing() {
+            ui.spinner();
+            ui.label("Indexing…");
+        }
+    });
+
+    ui.add_space(8.0);
+    ui.label(RichText::new("Add custom format").strong());
+    let mut submit = false;
+    ui.horizontal(|ui| {
+        let response = ui.add(
+            egui::TextEdit::singleline(&mut app.format_extension_draft)
+                .hint_text("Extension, e.g. tex"),
+        );
+        submit |= response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        submit |= ui.button("Add").clicked();
+    });
+    if submit {
+        let input = app.format_extension_draft.trim().to_string();
+        if input.is_empty() {
+            app.format_error = Some("Enter an extension to add.".to_string());
+        } else {
+            match app.service.add_indexed_extension(&input) {
+                Ok(()) => {
+                    app.format_extension_draft.clear();
+                    app.format_error = None;
+                }
+                Err(err) => app.format_error = Some(err.to_string()),
+            }
+        }
+    }
+    if let Some(error) = &app.format_error {
+        ui.colored_label(ui.visuals().error_fg_color, error);
+    }
+
+    ui.add_space(8.0);
+    ui.separator();
+    ui.add_space(8.0);
+    ui.label(RichText::new(format!("Enabled formats ({})", enabled.len())).strong());
+    if enabled.is_empty() {
+        ui.colored_label(
+            ui.visuals().warn_fg_color,
+            "No formats enabled — no files will be indexed.",
+        );
+    }
+    let custom: Vec<&String> = enabled
+        .iter()
+        .filter(|extension| !supported.iter().any(|ext| ext == *extension))
+        .collect();
+    if custom.is_empty() {
+        ui.weak("No custom formats. Add one above or choose built-in formats below.");
+    } else {
+        for extension in custom {
+            ui.horizontal(|ui| {
+                ui.label(format!("{extension}  (custom, plain text)"));
+                if ui.small_button("Remove").clicked() {
+                    match app.service.remove_indexed_extension(extension) {
+                        Ok(()) => app.format_error = None,
+                        Err(err) => app.format_error = Some(err.to_string()),
+                    }
+                }
+            });
+        }
+    }
+
+    ui.add_space(8.0);
+    ui.separator();
+    ui.add_space(8.0);
+    ui.label(RichText::new("Built-in formats").strong());
+    ui.weak("Check the formats you want indexed.");
+    ui.add_space(4.0);
+
+    let mut toggle: Option<(String, bool)> = None;
+    egui::Grid::new("file_formats_grid")
+        .num_columns(4)
+        .spacing([18.0, 4.0])
+        .show(ui, |ui| {
+            for (index, extension) in supported.iter().enumerate() {
+                let mut checked = enabled.iter().any(|ext| ext == extension);
+                if ui.checkbox(&mut checked, extension).changed() {
+                    toggle = Some((extension.clone(), checked));
+                }
+                if (index + 1) % 4 == 0 {
+                    ui.end_row();
+                }
+            }
+        });
+
+    if let Some((extension, enable)) = toggle {
+        let result = if enable {
+            app.service.add_indexed_extension(&extension)
+        } else {
+            app.service.remove_indexed_extension(&extension)
+        };
+        app.format_error = result.err().map(|err| err.to_string());
     }
 
     ui.add_space(8.0);

@@ -38,6 +38,13 @@ pub fn execute(config_path: &str) -> Result<()> {
         }
     }
 
+    println!("\nIndexed formats:");
+    if config.indexed_extensions.is_empty() {
+        println!("  (none)");
+    } else {
+        println!("  {}", config.indexed_extensions.join(", "));
+    }
+
     Ok(())
 }
 

@@ -1,5 +1,4 @@
 use std::collections::HashSet;
-use std::path::Path;
 
 /// Default directory names that should always be ignored during scanning.
 const DEFAULT_IGNORED_DIRS: &[&str] = &[
@@ -11,15 +10,6 @@ const DEFAULT_IGNORED_DIRS: &[&str] = &[
     ".cache",
     "dist",
     "build",
-];
-
-/// Supported file extensions for text file indexing.
-const SUPPORTED_EXTENSIONS: &[&str] = &[
-    // Plain text formats
-    "txt", "md", "log", "json", "yaml", "yml", "toml", "xml", "csv", // Source code
-    "rs", "c", "cpp", "h", "hpp", "py", "go", "java", "kt", "js", "jsx", "ts", "tsx", "html",
-    "css", "scss", "sql", "sh", // Document formats
-    "pdf", "docx", "docm", "xlsx", "xlsm", "xlsb", "xls", "pptx", "pptm", "rtf", "odt",
 ];
 
 /// Decides whether a path should be skipped during filesystem scanning.
@@ -54,14 +44,6 @@ impl IgnoreRules {
     /// Returns `true` if the given directory name should be skipped.
     pub fn should_ignore_dir(&self, name: &str) -> bool {
         self.ignored_dirs.contains(name)
-    }
-
-    /// Returns `true` if the file at `path` has a supported extension.
-    pub fn is_supported_file(path: &Path) -> bool {
-        path.extension()
-            .and_then(|e| e.to_str())
-            .map(|ext| SUPPORTED_EXTENSIONS.contains(&ext))
-            .unwrap_or(false)
     }
 }
 
@@ -101,21 +83,5 @@ mod tests {
         let rules = IgnoreRules::with_custom(&custom);
         assert!(rules.should_ignore_dir("my_custom_dir"));
         assert!(rules.should_ignore_dir(".git"));
-    }
-
-    #[test]
-    fn supported_extensions() {
-        assert!(IgnoreRules::is_supported_file(Path::new("main.rs")));
-        assert!(IgnoreRules::is_supported_file(Path::new("index.html")));
-        assert!(IgnoreRules::is_supported_file(Path::new("style.css")));
-        assert!(IgnoreRules::is_supported_file(Path::new("readme.md")));
-        assert!(IgnoreRules::is_supported_file(Path::new("data.json")));
-    }
-
-    #[test]
-    fn unsupported_extensions() {
-        assert!(!IgnoreRules::is_supported_file(Path::new("image.png")));
-        assert!(!IgnoreRules::is_supported_file(Path::new("binary")));
-        assert!(!IgnoreRules::is_supported_file(Path::new("archive.zip")));
     }
 }

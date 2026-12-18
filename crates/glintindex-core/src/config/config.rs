@@ -27,6 +27,12 @@ pub struct AppConfig {
     pub indexed_folders: Vec<IndexedFolder>,
     /// Folder names or patterns to exclude from indexing.
     pub ignored_folders: Vec<String>,
+    /// File extensions that are indexed, without leading dots.
+    ///
+    /// Missing in older configuration files, in which case the built-in
+    /// parser extensions are used.
+    #[serde(default = "default_indexed_extensions")]
+    pub indexed_extensions: Vec<String>,
     /// Directory where the search index is stored.
     pub index_directory: PathBuf,
     /// Visual theme preference.
@@ -102,6 +108,11 @@ pub struct AppConfig {
     /// Pagination configuration.
     #[serde(default)]
     pub pagination: PaginationSettings,
+}
+
+/// Returns the default indexed extensions for deserialization.
+fn default_indexed_extensions() -> Vec<String> {
+    defaults::default_indexed_extensions()
 }
 
 /// Returns the default font size for deserialization.
@@ -246,6 +257,7 @@ impl Default for AppConfig {
         Self {
             indexed_folders: Vec::new(),
             ignored_folders: defaults::default_ignored_folders(),
+            indexed_extensions: defaults::default_indexed_extensions(),
             index_directory: defaults::default_index_directory(),
             theme: Theme::default(),
             max_preview_size: defaults::default_max_preview_size(),

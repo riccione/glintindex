@@ -145,6 +145,30 @@ fn test_settings_appearance_click_persists_theme() {
 }
 
 #[test]
+fn test_file_formats_page_renders_custom_and_builtin_formats() {
+    let (mut app, _tmp) = setup_test_app();
+    app.view = crate::app::View::Settings;
+    app.settings_page = crate::app::SettingsPage::FileFormats;
+
+    app.service.set_indexed_extensions(&["txt".into()]).unwrap();
+    app.service.add_indexed_extension("tex").unwrap();
+    app.format_extension_draft = "rs".to_string();
+    assert!(
+        app.service
+            .indexed_extensions()
+            .contains(&"tex".to_string())
+    );
+
+    run_ui(&mut app, 2);
+    assert_eq!(app.format_extension_draft, "rs");
+    assert!(
+        app.service
+            .indexed_extensions()
+            .contains(&"txt".to_string())
+    );
+}
+
+#[test]
 fn test_settings_view_navigates_pages() {
     let (mut app, _tmp) = setup_test_app();
     app.view = crate::app::View::Settings;

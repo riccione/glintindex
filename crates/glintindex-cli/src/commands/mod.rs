@@ -1,6 +1,7 @@
 pub mod clear;
 pub mod config;
 pub mod folders;
+pub mod formats;
 pub mod index;
 pub mod init;
 pub mod rebuild;
@@ -90,6 +91,20 @@ pub enum Command {
     ///   glintindex folders enable ~/Documents
     ///   glintindex folders disable ~/Documents
     Folders(folders::FoldersArgs),
+
+    /// Manage file formats included in indexing
+    ///
+    /// List, add, remove, replace, or reset the file extensions that
+    /// GlintIndex indexes.
+    ///
+    /// # Examples
+    ///
+    ///   glintindex formats list
+    ///   glintindex formats add tex vue
+    ///   glintindex formats remove pdf
+    ///   glintindex formats set txt md rs
+    ///   glintindex formats reset
+    Formats(formats::FormatsArgs),
 
     /// Clear all indexed documents
     ///
