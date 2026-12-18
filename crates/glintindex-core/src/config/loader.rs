@@ -21,6 +21,8 @@ pub fn load(path: &Path) -> Result<AppConfig> {
     let contents = std::fs::read_to_string(path)?;
     let mut config: AppConfig = toml::from_str(&contents)?;
     expand_tilde(&mut config.index_directory);
+    config.ignored_folders =
+        crate::config::ignore::sanitize_ignore_patterns(&config.ignored_folders);
 
     let had_extensions = !config.indexed_extensions.is_empty();
     let sanitized = crate::config::extensions::sanitize_extensions(&config.indexed_extensions);
@@ -132,7 +134,9 @@ fn default_config_content() -> String {
 #   {{ path = "/home/user/documents", enabled = true }}
 indexed_folders = []
 
-# Folder names to exclude from indexing.
+# File and directory names to exclude at any depth. Exact names and glob
+# patterns are supported. A trailing "/" matches directories only.
+# Examples: ".*" (hidden names), "*.tmp", ".*/" (hidden directories).
 ignored_folders = [
   ".git",
   ".svn",
@@ -292,6 +296,25 @@ indexed_extensions = ["RS", ".md", "bad/ext", "rs"]
 
         let config = load(&path).unwrap();
         assert_eq!(config.indexed_extensions, vec!["md", "rs"]);
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn load_sanitizes_ignore_patterns() {
+        let path = temp_config_path("ignore_patterns");
+        std::fs::write(
+            &path,
+            r#"indexed_folders = []
+ignored_folders = [" .* ", ".*", "*", "[bad", "*.tmp"]
+index_directory = "/tmp/index"
+theme = "system"
+max_preview_size = 200
+"#,
+        )
+        .unwrap();
+
+        let config = load(&path).unwrap();
+        assert_eq!(config.ignored_folders, vec![".*", "*.tmp"]);
         std::fs::remove_file(&path).ok();
     }
 

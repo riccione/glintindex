@@ -730,63 +730,79 @@ impl ApplicationService {
             self.config.indexed_extensions = previous;
             return Err(err);
         }
-        let watcher_running = self.watcher.is_some();
-        if watcher_running {
-            if let Err(err) = self.stop_watching() {
-                tracing::warn!(
-                    target: "glintindex::watcher",
-                    error = %err,
-                    "failed to stop watcher after format change"
-                );
-            } else if let Err(err) = self.start_watching() {
-                tracing::warn!(
-                    target: "glintindex::watcher",
-                    error = %err,
-                    "failed to restart watcher after format change"
-                );
-            }
-        }
+        self.restart_watcher_if_running("file format change");
         Ok(())
     }
 
-    /// Adds a folder name to the ignored folders list.
+    fn restart_watcher_if_running(&mut self, reason: &str) {
+        if self.watcher.is_none() {
+            return;
+        }
+        if let Err(err) = self.stop_watching() {
+            tracing::warn!(
+                target: "glintindex::watcher",
+                reason,
+                error = %err,
+                "failed to stop watcher after configuration change"
+            );
+        } else if let Err(err) = self.start_watching() {
+            tracing::warn!(
+                target: "glintindex::watcher",
+                reason,
+                error = %err,
+                "failed to restart watcher after configuration change"
+            );
+        }
+    }
+
+    /// Adds a file or directory ignore pattern and persists the change.
     ///
-    /// If the name is already in the list, returns `Ok(())` without
-    /// modification. Changes are persisted to the configuration file
-    /// immediately.
+    /// Patterns are glob expressions matched against names at any depth.
+    /// A trailing `/` restricts a pattern to directories. Invalid and
+    /// catch-all patterns are rejected.
     ///
     /// # Errors
     ///
-    /// Returns an error if the configuration cannot be saved.
+    /// Returns an error if the pattern is invalid or cannot be saved.
     pub fn add_ignored_folder(&mut self, name: String) -> Result<()> {
-        if self.config.ignored_folders.contains(&name) {
+        let pattern = crate::config::validate_ignore_pattern(&name)?;
+        if self.config.ignored_folders.contains(&pattern) {
             return Ok(());
         }
-        self.config.ignored_folders.push(name);
-        self.save_config()?;
+        self.config.ignored_folders.push(pattern);
+        if let Err(err) = self.save_config() {
+            self.config.ignored_folders.pop();
+            return Err(err);
+        }
+        self.restart_watcher_if_running("ignore pattern change");
         Ok(())
     }
 
-    /// Removes a folder name from the ignored folders list.
-    ///
-    /// If the name is not in the list, returns an error. Changes are
-    /// persisted to the configuration file immediately.
+    /// Removes an ignore pattern from the configured list.
     ///
     /// # Errors
     ///
-    /// Returns an error if the name is not found or the configuration
+    /// Returns an error if the pattern is not found or the configuration
     /// cannot be saved.
     pub fn remove_ignored_folder(&mut self, name: &str) -> Result<()> {
-        let before = self.config.ignored_folders.len();
-        self.config.ignored_folders.retain(|n| n != name);
-
-        if self.config.ignored_folders.len() == before {
+        let pattern = name.trim();
+        let Some(position) = self
+            .config
+            .ignored_folders
+            .iter()
+            .position(|candidate| candidate == pattern)
+        else {
             return Err(GlintIndexError::InvalidInput(format!(
-                "ignored folder not found: {name}"
+                "ignore pattern not found: {name}"
             )));
-        }
+        };
 
-        self.save_config()?;
+        let removed = self.config.ignored_folders.remove(position);
+        if let Err(err) = self.save_config() {
+            self.config.ignored_folders.insert(position, removed);
+            return Err(err);
+        }
+        self.restart_watcher_if_running("ignore pattern removal");
         Ok(())
     }
 
@@ -1546,6 +1562,28 @@ mod tests {
         let stats = service.index_all().unwrap();
         assert_eq!(stats[0].files_indexed, 1);
         assert_eq!(stats[0].files_skipped, 1);
+    }
+
+    #[test]
+    fn ignore_patterns_validate_and_persist() {
+        let tmp = TempDir::new().unwrap();
+        let config_path = tmp.path().join("config.toml");
+        let config = test_config(&tmp);
+        crate::config::loader::save(&config_path, &config).unwrap();
+
+        let mut service = ApplicationService::with_config_path(&config_path).unwrap();
+        service.add_ignored_folder(" .*/ ".into()).unwrap();
+        assert!(service.ignored_folders().contains(&".*/".to_string()));
+
+        let before = service.ignored_folders().to_vec();
+        assert!(service.add_ignored_folder("*".into()).is_err());
+        assert!(service.add_ignored_folder("[bad".into()).is_err());
+        assert_eq!(service.ignored_folders(), before.as_slice());
+
+        let reloaded = crate::config::loader::load(&config_path).unwrap();
+        assert!(reloaded.ignored_folders.contains(&".*/".to_string()));
+        service.remove_ignored_folder(".*/").unwrap();
+        assert!(!service.ignored_folders().contains(&".*/".to_string()));
     }
 
     #[test]
