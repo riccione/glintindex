@@ -1,6 +1,7 @@
 pub mod app;
 pub mod config;
 pub mod error;
+mod format;
 pub mod index;
 pub mod logging;
 pub mod metadata;
@@ -17,6 +18,7 @@ pub use config::{
     AppConfig, AppPaths, ExtensionSelection, Theme, builtin_extensions, normalize_extension,
 };
 pub use error::{GlintIndexError, Result};
+pub use format::format_byte_size;
 pub use index::{IndexService, IndexStatistics};
 pub use model::{Document, IndexedFolder, SearchQuery, SearchResponse, SearchResult};
 pub use parser::{DocumentMetadata, DocumentParser, ParseResult, ParserRegistry, PlainTextParser};

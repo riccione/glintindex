@@ -235,10 +235,21 @@ impl IndexService {
 
     fn calculate_index_size(&self) -> Result<u64> {
         let mut total = 0u64;
-        for entry in std::fs::read_dir(&self.index_path)? {
-            let entry = entry?;
-            if entry.file_type()?.is_file() {
-                total += entry.metadata()?.len();
+        for entry in walkdir::WalkDir::new(&self.index_path) {
+            let entry = entry.map_err(|err| {
+                let io_err = err
+                    .into_io_error()
+                    .unwrap_or_else(|| std::io::Error::other("failed to walk index directory"));
+                GlintIndexError::Io(io_err)
+            })?;
+            if entry.file_type().is_file() {
+                let metadata = entry.metadata().map_err(|err| {
+                    let io_err = err.into_io_error().unwrap_or_else(|| {
+                        std::io::Error::other("failed to read index entry metadata")
+                    });
+                    GlintIndexError::Io(io_err)
+                })?;
+                total = total.saturating_add(metadata.len());
             }
         }
         Ok(total)
@@ -732,6 +743,18 @@ mod tests {
         let stats = service.statistics().unwrap();
         assert_eq!(stats.indexed_documents, 1);
         assert!(stats.index_size_bytes > 0);
+    }
+
+    #[test]
+    fn statistics_include_nested_index_files() {
+        let (service, _tmp) = temp_index_service();
+        let before = service.statistics().unwrap().index_size_bytes;
+        let nested = service.index_path().join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(nested.join("segment.bin"), vec![0u8; 4096]).unwrap();
+
+        let after = service.statistics().unwrap().index_size_bytes;
+        assert_eq!(after, before + 4096);
     }
 
     #[test]

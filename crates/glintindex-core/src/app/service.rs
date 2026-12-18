@@ -334,7 +334,8 @@ impl ApplicationService {
         Ok(ApplicationStatistics::new(
             index_stats.indexed_documents,
             self.config.indexed_folders.len() as u64,
-        ))
+        )
+        .with_index_size_bytes(index_stats.index_size_bytes))
     }
 
     /// Clears all indexed documents from the search index.
@@ -1079,6 +1080,11 @@ mod tests {
         let stats = service.statistics().unwrap();
         assert_eq!(stats.indexed_documents, 2);
         assert_eq!(stats.indexed_folders, 1);
+        assert!(stats.index_size_bytes > 0);
+        assert_eq!(
+            stats.index_size_bytes,
+            service.statistics().unwrap().index_size_bytes
+        );
     }
 
     #[test]
