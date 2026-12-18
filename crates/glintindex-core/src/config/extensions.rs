@@ -185,6 +185,7 @@ mod tests {
         assert!(builtin.contains(&"rs".to_string()));
         assert!(builtin.contains(&"txt".to_string()));
         assert!(builtin.contains(&"pdf".to_string()));
+        assert!(builtin.contains(&"doc".to_string()));
         assert!(builtin.windows(2).all(|pair| pair[0] < pair[1]));
     }
 
