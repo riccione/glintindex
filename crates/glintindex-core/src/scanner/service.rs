@@ -486,6 +486,7 @@ impl<'a> FilesystemScanner<'a> {
 fn parser_type_name(path: &Path) -> &'static str {
     match path.extension().and_then(|e| e.to_str()).unwrap_or("") {
         "pdf" => "PDF",
+        "doc" => "DOC",
         "docx" | "docm" => "DOCX",
         "xlsx" | "xlsm" | "xlsb" | "xls" => "XLSX",
         "pptx" | "pptm" => "PPTX",
@@ -634,6 +635,29 @@ mod tests {
         let stats = scanner.scan_directory(&root).unwrap();
         assert_eq!(stats.files_indexed, 0);
         assert_eq!(stats.files_skipped, 1);
+    }
+
+    #[cfg(feature = "parser-doc")]
+    #[test]
+    fn indexes_legacy_doc_documents() {
+        let (tmp, root) = setup_test_dir();
+        fs::write(
+            root.join("report.doc"),
+            include_bytes!("../../tests/fixtures/sample.doc"),
+        )
+        .unwrap();
+
+        let service = create_index_service(&tmp);
+        let stats = FilesystemScanner::new(&service)
+            .scan_directory(&root)
+            .unwrap();
+        assert_eq!(stats.files_indexed, 1);
+
+        use crate::model::SearchQuery;
+        use crate::traits::SearchEngine;
+        let results = service.search(&SearchQuery::new("needle")).unwrap();
+        assert_eq!(results.total, 1);
+        assert_eq!(results.results[0].document.path, root.join("report.doc"));
     }
 
     #[test]

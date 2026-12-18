@@ -9,9 +9,10 @@ rust-version.workspace = true
 publish = false
 
 [features]
-default = ["parser-pdf", "parser-docx", "parser-xlsx", "parser-pptx", "parser-rtf", "parser-odt"]
+default = ["parser-pdf", "parser-docx", "parser-doc", "parser-xlsx", "parser-pptx", "parser-rtf", "parser-odt"]
 parser-pdf = ["dep:pdf-extract"]
 parser-docx = ["dep:docx-lite", "dep:zip"]
+parser-doc = ["dep:unword"]
 parser-xlsx = ["dep:calamine"]
 parser-pptx = ["dep:zip", "dep:quick-xml"]
 parser-rtf = ["dep:rtf-parser"]
@@ -38,6 +39,7 @@ calamine = { workspace = true, optional = true }
 zip = { workspace = true, optional = true }
 quick-xml = { workspace = true, optional = true }
 rtf-parser = { workspace = true, optional = true }
+unword = { workspace = true, optional = true }
 
 [dev-dependencies]
 serde_json = "1.0"

@@ -29,6 +29,7 @@
 //! |--------|-----------|--------|
 //! | Plain text | txt, md, rs, py, ... | [`PlainTextParser`] |
 //! | PDF | pdf | [`PdfParser`] |
+//! | Legacy Word | doc | [`DocParser`] |
 //! | Word | docx | [`DocxParser`] |
 //! | Excel | xlsx | [`XlsxParser`] |
 //! | PowerPoint | pptx | [`PptxParser`] |
@@ -46,6 +47,8 @@ pub mod registry;
 pub mod text;
 pub mod trait_impl;
 
+#[cfg(feature = "parser-doc")]
+pub mod doc;
 #[cfg(feature = "parser-docx")]
 pub mod docx;
 #[cfg(feature = "parser-odt")]
