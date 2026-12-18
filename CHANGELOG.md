@@ -1,9 +1,66 @@
+## [0.6.0] - 2026-12-18
+
+### Bug Fixes
+
+- *(core)* Adapt ODT/PPTX parsers to zip 9 and quick-xml 0.42
+- *(core)* Update benchmarks for rand 0.10 and collapsible-if
+
+### Documentation
+
+- Describe preview match highlighting
+- Document configurable file formats
+- Document legacy doc support
+- Document stats index size and settings page
+- Describe stats under index settings
+- Document wildcard ignore patterns
+
+### Features
+
+- *(core)* Add configurable indexed file extensions
+- *(cli)* Manage indexed file formats
+- *(gui)* Add file formats settings page
+- *(parser)* Add legacy doc document parser
+- *(config)* Include doc in default indexed formats
+- *(core)* Expose index size in application statistics
+- *(cli)* Show index size in stats output
+- *(gui)* Add stats settings page
+- *(core)* Add glob-based ignore matcher
+- *(core)* Apply wildcard ignore patterns to scanner and watcher
+- *(gui)* Edit wildcard ignore patterns in settings
+
+### Miscellaneous Tasks
+
+- Update dependencies
+- Update dependencies in lock file
+- Update release workflow to the latest
+- *(release)* Prepare release v0.6.0
+
+### Other
+
+- *(preview)* Add plain preview latency benchmark
+
+### Performance
+
+- *(core)* Select preview lines before syntax highlighting
+- *(gui)* Load previews without syntax highlighting
+
+### Refactor
+
+- Collapse nested conditionals into let-chains
+- *(core)* Decode UTF-16 with as_chunks
+- *(gui)* Move statistics back under index page
+
+### Testing
+
+- *(gui)* Derive panel state ids from parent scope
+- *(fuzz)* Add legacy doc parser fuzz target
 ## [0.5.0] - 2026-10-13
 
 ### Miscellaneous Tasks
 
 - *(release)* Restrict cargo-release to release branches, disable tagging
-- Release
+- Release glintindex version 0.5.0
+- *(release)* Configure custom pre-release commit message
 ## [main] - 2026-10-13
 
 ### Bug Fixes
