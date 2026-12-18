@@ -110,12 +110,30 @@ fn test_ignored_folder_add_remove() {
             .ignored_folders()
             .contains(&"node_modules".to_string())
     );
+    service.add_ignored_folder(".*".into()).unwrap();
+    assert!(service.ignored_folders().contains(&".*".to_string()));
+    assert!(service.add_ignored_folder("*".into()).is_err());
+    assert!(service.add_ignored_folder("[bad".into()).is_err());
     service.remove_ignored_folder("node_modules").unwrap();
     assert!(
         !service
             .ignored_folders()
             .contains(&"node_modules".to_string())
     );
+}
+
+#[test]
+fn test_ignored_patterns_page_renders_validation_error() {
+    let (mut app, _tmp) = setup_test_app();
+    app.view = crate::app::View::Settings;
+    app.settings_page = crate::app::SettingsPage::IgnoredFolders;
+    app.ignored_pattern_draft = ".*".to_string();
+    app.ignored_pattern_error = Some("test validation error".to_string());
+    app.service.add_ignored_folder(".*".into()).unwrap();
+
+    run_ui(&mut app, 2);
+    assert_eq!(app.ignored_pattern_draft, ".*");
+    assert!(app.service.ignored_folders().contains(&".*".to_string()));
 }
 
 #[test]

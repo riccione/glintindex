@@ -61,7 +61,7 @@ impl SettingsPage {
             Self::General => "General",
             Self::Appearance => "Appearance",
             Self::IndexedFolders => "Indexed Folders",
-            Self::IgnoredFolders => "Ignored Folders",
+            Self::IgnoredFolders => "Ignored Patterns",
             Self::FileFormats => "File Formats",
             Self::Index => "Index",
             Self::About => "About",
@@ -143,6 +143,10 @@ pub struct GlintApp {
     pub format_extension_draft: String,
     /// Validation or persistence error from the last file-format edit.
     pub format_error: Option<String>,
+    /// Draft input for adding an ignore pattern in settings.
+    pub ignored_pattern_draft: String,
+    /// Validation or persistence error from the last ignore-pattern edit.
+    pub ignored_pattern_error: Option<String>,
 
     // ── Appearance ────────────────────────────────────────────
     /// Last applied `(theme, font_size)`; `None` forces a re-apply.
@@ -233,6 +237,8 @@ impl GlintApp {
             empty_error: None,
             format_extension_draft: String::new(),
             format_error: None,
+            ignored_pattern_draft: String::new(),
+            ignored_pattern_error: None,
             applied_theme: None,
             font_size_draft: None,
             last_measured_width: None,
