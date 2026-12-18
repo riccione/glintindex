@@ -12,11 +12,13 @@ permissions:
 
 jobs:
   release:
-    uses: riccione/github-workflows/.github/workflows/rust-release.yml@952f731ea96c1c9c35f13bebc14176791b94d0d0
+    uses: riccione/github-workflows/.github/workflows/rust-release.yml@7ed8a722bf3860061e17c1b84d0e1cf3a5a2fb5d
+    permissions:
+      contents: write
+      id-token: write
     with:
-      tag: ${{ github.ref_name }}
       bin_names: "glintindex-cli glintindex-gui"
       apt_packages: "libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libgtk-3-dev libatk1.0-dev libgdk-pixbuf2.0-dev libpango1.0-dev libcairo2-dev"
-      use_upx: true
       cargo_args: "--locked"
+      tag: ${{ github.ref_name }}
     secrets: inherit
