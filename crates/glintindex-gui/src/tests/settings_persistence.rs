@@ -169,6 +169,34 @@ fn test_file_formats_page_renders_custom_and_builtin_formats() {
 }
 
 #[test]
+fn test_stats_page_renders_index_size_and_last_run() {
+    let (mut app, _tmp) = setup_test_app();
+    app.view = crate::app::View::Settings;
+    app.settings_page = crate::app::SettingsPage::Stats;
+    app.statistics = Some(
+        glintindex_core::ApplicationStatistics::new(12, 2)
+            .with_index_size_bytes(5 * 1024 * 1024)
+            .with_last_indexing_result(glintindex_core::app::IndexingResult::new(
+                3, 20, 10, 2, 5, 1, 1, 0,
+            )),
+    );
+
+    run_ui(&mut app, 2);
+    assert_eq!(app.settings_page, crate::app::SettingsPage::Stats);
+    let stats = app.statistics.as_ref().expect("statistics remain loaded");
+    assert_eq!(stats.index_size_bytes, 5 * 1024 * 1024);
+}
+
+#[test]
+fn test_refresh_statistics_reads_current_index() {
+    let (mut app, _tmp) = setup_test_app();
+    app.refresh_statistics();
+    let stats = app.statistics.as_ref().expect("statistics available");
+    assert_eq!(stats.indexed_documents, 0);
+    assert!(stats.index_size_bytes > 0);
+}
+
+#[test]
 fn test_settings_view_navigates_pages() {
     let (mut app, _tmp) = setup_test_app();
     app.view = crate::app::View::Settings;

@@ -42,17 +42,19 @@ pub enum SettingsPage {
     IgnoredFolders,
     FileFormats,
     Index,
+    Stats,
     About,
 }
 
 impl SettingsPage {
-    pub const ALL: [SettingsPage; 7] = [
+    pub const ALL: [SettingsPage; 8] = [
         SettingsPage::General,
         SettingsPage::Appearance,
         SettingsPage::IndexedFolders,
         SettingsPage::IgnoredFolders,
         SettingsPage::FileFormats,
         SettingsPage::Index,
+        SettingsPage::Stats,
         SettingsPage::About,
     ];
 
@@ -64,6 +66,7 @@ impl SettingsPage {
             Self::IgnoredFolders => "Ignored Folders",
             Self::FileFormats => "File Formats",
             Self::Index => "Index",
+            Self::Stats => "Stats",
             Self::About => "About",
         }
     }
@@ -514,6 +517,11 @@ impl GlintApp {
                 self.empty_error = Some(format!("Failed to start indexing: {e}"));
             }
         }
+    }
+
+    /// Refreshes cached application statistics from the current index.
+    pub fn refresh_statistics(&mut self) {
+        self.statistics = self.service.statistics().ok();
     }
 
     /// Starts a job from the index-management page.

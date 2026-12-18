@@ -64,6 +64,7 @@ fn test_settings_page_labels() {
             "Ignored Folders",
             "File Formats",
             "Index",
+            "Stats",
             "About"
         ]
     );
