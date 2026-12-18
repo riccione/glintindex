@@ -295,8 +295,7 @@ Access settings via the Settings button in the toolbar:
 - **General**: Configure indexed and ignored folders
 - **Appearance**: Theme selection, font size (8-32pt)
 - **File Formats**: Enable or disable built-in formats, add custom text extensions, reset defaults, and trigger re-indexing
-- **Index**: Toggle startup indexing and trigger index, rebuild, or clear actions
-- **Stats**: View indexed document/folder counts, total index size, index location, and last indexing run details
+- **Index**: Toggle startup indexing, trigger index/rebuild/clear actions, and view indexed document/folder counts, total index size, index location, and last indexing run details
 
 ## Configuration
 
