@@ -5,6 +5,7 @@ use std::time::UNIX_EPOCH;
 
 use walkdir::WalkDir;
 
+use crate::config::ExtensionSelection;
 use crate::error::Result;
 use crate::index::IndexService;
 use crate::model::Document;
@@ -46,6 +47,7 @@ use super::statistics::ScannerStatistics;
 pub struct FilesystemScanner<'a> {
     index_service: &'a IndexService,
     ignore_rules: IgnoreRules,
+    extensions: ExtensionSelection,
     parser_registry: ParserRegistry,
     reporter: &'a dyn ProgressReporter,
     commit_interval: usize,
@@ -59,6 +61,7 @@ impl<'a> FilesystemScanner<'a> {
         Self {
             index_service,
             ignore_rules: IgnoreRules::new(),
+            extensions: ExtensionSelection::builtin(),
             parser_registry: ParserRegistry::new(),
             reporter: &NoopReporter,
             commit_interval: 0,
@@ -72,6 +75,7 @@ impl<'a> FilesystemScanner<'a> {
         Self {
             index_service,
             ignore_rules: IgnoreRules::with_custom(custom),
+            extensions: ExtensionSelection::builtin(),
             parser_registry: ParserRegistry::new(),
             reporter: &NoopReporter,
             commit_interval: 0,
@@ -96,6 +100,15 @@ impl<'a> FilesystemScanner<'a> {
     /// incremental commits (single commit at end of scan).
     pub fn with_commit_interval(mut self, interval: usize) -> Self {
         self.commit_interval = interval;
+        self
+    }
+
+    /// Restricts indexing to the configured file extensions.
+    ///
+    /// An empty list disables all extension-based file discovery.
+    pub fn with_extensions(mut self, extensions: &[String]) -> Self {
+        self.extensions =
+            ExtensionSelection::from_normalized(crate::config::sanitize_extensions(extensions));
         self
     }
 
@@ -175,15 +188,17 @@ impl<'a> FilesystemScanner<'a> {
             stats.inc_files_discovered();
             self.reporter.on_file_discovered(path);
 
-            // Record presence before any skip/read paths so files that
-            // exist on disk are never treated as deleted.
-            seen_paths.insert(path.to_string_lossy().into_owned());
-
-            if !IgnoreRules::is_supported_file(path) {
+            if !self.extensions.matches(path) {
                 stats.inc_files_skipped();
                 self.reporter.on_file_skipped(path);
                 continue;
             }
+
+            // Record presence before parse/read failures so allowed files
+            // that exist are never treated as deleted. Excluded extensions
+            // are intentionally omitted so reconciliation prunes stale
+            // entries after the enabled-format list shrinks.
+            seen_paths.insert(path.to_string_lossy().into_owned());
 
             // Check metadata to determine if file needs processing
             let path_str = path.to_string_lossy();
@@ -572,6 +587,52 @@ mod tests {
         let scanner = FilesystemScanner::new(&service);
         let stats = scanner.scan_directory(&root).unwrap();
         assert_eq!(stats.files_indexed, 1);
+        assert_eq!(stats.files_skipped, 1);
+    }
+
+    #[test]
+    fn scan_respects_configured_extensions() {
+        let (tmp, root) = setup_test_dir();
+        fs::write(root.join("keep.TXT"), "keep me").unwrap();
+        fs::write(root.join("custom.foo"), "custom text").unwrap();
+        fs::write(root.join("skip.rs"), "fn skip() {}").unwrap();
+
+        let service = create_index_service(&tmp);
+        let extensions = vec!["txt".to_string(), ".FOO".to_string()];
+        let scanner = FilesystemScanner::new(&service).with_extensions(&extensions);
+        let stats = scanner.scan_directory(&root).unwrap();
+
+        assert_eq!(stats.files_indexed, 2);
+        assert_eq!(stats.files_skipped, 1);
+    }
+
+    #[test]
+    fn rescan_prunes_files_with_removed_extensions() {
+        let (tmp, root) = setup_test_dir();
+        fs::write(root.join("keep.txt"), "keep").unwrap();
+        fs::write(root.join("drop.rs"), "fn drop_me() {}").unwrap();
+
+        let service = create_index_service(&tmp);
+        let initial = FilesystemScanner::new(&service)
+            .scan_directory(&root)
+            .unwrap();
+        assert_eq!(initial.files_indexed, 2);
+
+        let scanner = FilesystemScanner::new(&service).with_extensions(&["txt".to_string()]);
+        let second = scanner.scan_directory(&root).unwrap();
+        assert_eq!(second.files_skipped, 1);
+        assert_eq!(second.files_removed, 1);
+    }
+
+    #[test]
+    fn empty_extension_selection_indexes_nothing() {
+        let (tmp, root) = setup_test_dir();
+        fs::write(root.join("file.txt"), "content").unwrap();
+
+        let service = create_index_service(&tmp);
+        let scanner = FilesystemScanner::new(&service).with_extensions(&[]);
+        let stats = scanner.scan_directory(&root).unwrap();
+        assert_eq!(stats.files_indexed, 0);
         assert_eq!(stats.files_skipped, 1);
     }
 

@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use crate::config::ExtensionSelection;
 use crate::config::{AppConfig, AppPaths, loader};
 use crate::error::{GlintIndexError, Result};
 use crate::index::IndexService;
@@ -175,6 +176,7 @@ impl ApplicationService {
             .map_err(|e| GlintIndexError::Other(format!("index service lock poisoned: {e}")))?;
         let scanner =
             FilesystemScanner::with_custom_ignores(&service, &self.config.ignored_folders)
+                .with_extensions(&self.config.indexed_extensions)
                 .with_progress(reporter)
                 .with_commit_interval(self.config.commit_interval)
                 .with_max_file_size(self.config.indexing.max_file_size_mb * 1024 * 1024)
@@ -233,6 +235,7 @@ impl ApplicationService {
             .map_err(|e| GlintIndexError::Other(format!("index service lock poisoned: {e}")))?;
         let scanner =
             FilesystemScanner::with_custom_ignores(&service, &self.config.ignored_folders)
+                .with_extensions(&self.config.indexed_extensions)
                 .with_progress(reporter)
                 .with_commit_interval(self.config.commit_interval)
                 .with_max_file_size(self.config.indexing.max_file_size_mb * 1024 * 1024)
@@ -381,7 +384,8 @@ impl ApplicationService {
         let mut watcher = FileWatcher::with_custom_ignores(
             self.index_service.clone(),
             &self.config.ignored_folders,
-        )?;
+        )?
+        .with_extensions(&self.config.indexed_extensions);
 
         for folder in self.config.enabled_folders() {
             watcher.watch_dir(&folder.path)?;
@@ -655,6 +659,93 @@ impl ApplicationService {
     /// `__pycache__`, and `.DS_Store`.
     pub fn ignored_folders(&self) -> &[String] {
         &self.config.ignored_folders
+    }
+
+    /// Returns the configured file extensions enabled for indexing.
+    pub fn indexed_extensions(&self) -> &[String] {
+        &self.config.indexed_extensions
+    }
+
+    /// Returns the file extensions supported by the compiled parsers.
+    pub fn supported_extensions(&self) -> Vec<String> {
+        crate::config::builtin_extensions()
+    }
+
+    /// Replaces the enabled extension list and persists it.
+    ///
+    /// At least one valid extension is required. Changes take effect on the
+    /// next indexing run; an active watcher is restarted with the new list.
+    pub fn set_indexed_extensions(&mut self, extensions: &[String]) -> Result<()> {
+        let selection = ExtensionSelection::new(extensions)?;
+        let next = selection.to_vec();
+        if next.is_empty() {
+            return Err(GlintIndexError::InvalidInput(
+                "at least one file extension must remain enabled".to_string(),
+            ));
+        }
+        self.apply_indexed_extensions(next)
+    }
+
+    /// Adds one file extension and persists the change.
+    ///
+    /// Returns `Ok(())` without saving when the extension is already enabled.
+    pub fn add_indexed_extension(&mut self, extension: &str) -> Result<()> {
+        let mut selection =
+            ExtensionSelection::from_normalized(self.config.indexed_extensions.clone());
+        if !selection.insert(extension)? {
+            return Ok(());
+        }
+        self.apply_indexed_extensions(selection.to_vec())
+    }
+
+    /// Removes one file extension and persists the change.
+    ///
+    /// The last enabled extension cannot be removed.
+    pub fn remove_indexed_extension(&mut self, extension: &str) -> Result<()> {
+        let normalized = crate::config::normalize_extension(extension)?;
+        let mut selection =
+            ExtensionSelection::from_normalized(self.config.indexed_extensions.clone());
+        if !selection.remove(&normalized)? {
+            return Err(GlintIndexError::InvalidInput(format!(
+                "file extension not enabled: {normalized}"
+            )));
+        }
+        if selection.is_empty() {
+            return Err(GlintIndexError::InvalidInput(
+                "at least one file extension must remain enabled".to_string(),
+            ));
+        }
+        self.apply_indexed_extensions(selection.to_vec())
+    }
+
+    /// Restores the built-in parser extensions and persists the change.
+    pub fn reset_indexed_extensions(&mut self) -> Result<()> {
+        self.apply_indexed_extensions(crate::config::builtin_extensions())
+    }
+
+    fn apply_indexed_extensions(&mut self, next: Vec<String>) -> Result<()> {
+        let previous = std::mem::replace(&mut self.config.indexed_extensions, next);
+        if let Err(err) = self.save_config() {
+            self.config.indexed_extensions = previous;
+            return Err(err);
+        }
+        let watcher_running = self.watcher.is_some();
+        if watcher_running {
+            if let Err(err) = self.stop_watching() {
+                tracing::warn!(
+                    target: "glintindex::watcher",
+                    error = %err,
+                    "failed to stop watcher after format change"
+                );
+            } else if let Err(err) = self.start_watching() {
+                tracing::warn!(
+                    target: "glintindex::watcher",
+                    error = %err,
+                    "failed to restart watcher after format change"
+                );
+            }
+        }
+        Ok(())
     }
 
     /// Adds a folder name to the ignored folders list.
@@ -1404,6 +1495,51 @@ mod tests {
 
         let reloaded = crate::config::loader::load(&config_path).unwrap();
         assert!(!reloaded.fuzzy_search);
+    }
+
+    #[test]
+    fn extension_settings_persist_and_guard_last_format() {
+        let tmp = TempDir::new().unwrap();
+        let config_path = tmp.path().join("config.toml");
+        let config = test_config(&tmp);
+        crate::config::loader::save(&config_path, &config).unwrap();
+
+        let mut service = ApplicationService::with_config_path(&config_path).unwrap();
+        service.set_indexed_extensions(&["txt".into()]).unwrap();
+        service.add_indexed_extension(".RS").unwrap();
+        assert_eq!(service.indexed_extensions(), &["rs", "txt"]);
+
+        service.remove_indexed_extension("rs").unwrap();
+        assert_eq!(service.indexed_extensions(), &["txt"]);
+        assert!(service.remove_indexed_extension("txt").is_err());
+        drop(service);
+
+        let mut service = ApplicationService::with_config_path(&config_path).unwrap();
+        assert_eq!(service.indexed_extensions(), &["txt"]);
+        service.add_indexed_extension("md").unwrap();
+        assert_eq!(service.indexed_extensions(), &["md", "txt"]);
+
+        service.reset_indexed_extensions().unwrap();
+        assert_eq!(service.indexed_extensions(), service.supported_extensions());
+    }
+
+    #[test]
+    fn indexing_uses_configured_extensions() {
+        let tmp = TempDir::new().unwrap();
+        let docs = tmp.path().join("docs");
+        fs::create_dir_all(&docs).unwrap();
+        fs::write(docs.join("keep.txt"), "hello world").unwrap();
+        fs::write(docs.join("skip.rs"), "fn skipped() {}").unwrap();
+
+        let config = AppConfig {
+            indexed_folders: vec![IndexedFolder::enabled(docs)],
+            indexed_extensions: vec!["txt".into()],
+            ..test_config(&tmp)
+        };
+        let service = ApplicationService::new(config).unwrap();
+        let stats = service.index_all().unwrap();
+        assert_eq!(stats[0].files_indexed, 1);
+        assert_eq!(stats[0].files_skipped, 1);
     }
 
     #[test]

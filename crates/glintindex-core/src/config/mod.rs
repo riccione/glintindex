@@ -5,6 +5,7 @@
 //! preview size, and recent searches.
 
 pub mod defaults;
+pub mod extensions;
 pub mod loader;
 pub mod paths;
 
@@ -12,4 +13,7 @@ pub mod paths;
 mod config;
 
 pub use config::{AppConfig, IndexingSettings, LoggingSettings, PaginationSettings, Theme};
+pub use extensions::{
+    ExtensionSelection, builtin_extensions, normalize_extension, sanitize_extensions,
+};
 pub use paths::AppPaths;

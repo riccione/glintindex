@@ -4,6 +4,7 @@ use std::time::UNIX_EPOCH;
 
 use notify::{Event as NotifyEvent, RecommendedWatcher, RecursiveMode, Watcher};
 
+use crate::config::ExtensionSelection;
 use crate::error::{GlintIndexError, Result};
 use crate::index::IndexService;
 use crate::model::Document;
@@ -49,6 +50,7 @@ pub struct FileWatcher {
     index_service: Arc<Mutex<IndexService>>,
     watched_dirs: Vec<PathBuf>,
     ignore_rules: IgnoreRules,
+    extensions: ExtensionSelection,
 }
 
 impl FileWatcher {
@@ -70,6 +72,7 @@ impl FileWatcher {
             index_service,
             watched_dirs: Vec::new(),
             ignore_rules: IgnoreRules::new(),
+            extensions: ExtensionSelection::builtin(),
         })
     }
 
@@ -92,7 +95,15 @@ impl FileWatcher {
             index_service,
             watched_dirs: Vec::new(),
             ignore_rules: IgnoreRules::with_custom(custom_ignores),
+            extensions: ExtensionSelection::builtin(),
         })
+    }
+
+    /// Restricts indexing to the configured file extensions.
+    pub fn with_extensions(mut self, extensions: &[String]) -> Self {
+        self.extensions =
+            ExtensionSelection::from_normalized(crate::config::sanitize_extensions(extensions));
+        self
     }
 
     /// Starts the background filesystem monitoring thread.
@@ -287,7 +298,7 @@ impl FileWatcher {
 
         match event {
             WatchEvent::Created(path) | WatchEvent::Modified(path) => {
-                if let Err(err) = process_file(path, &self.index_service) {
+                if let Err(err) = process_file(path, &self.index_service, &self.extensions) {
                     let file_size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
                     let extension = path
                         .extension()
@@ -334,8 +345,12 @@ impl FileWatcher {
 ///
 /// Skips files with unsupported extensions and binary content. This function
 /// reuses the scanner's ignore rules and binary detection logic.
-fn process_file(path: &Path, index_service: &Arc<Mutex<IndexService>>) -> Result<()> {
-    if !IgnoreRules::is_supported_file(path) {
+fn process_file(
+    path: &Path,
+    index_service: &Arc<Mutex<IndexService>>,
+    extensions: &ExtensionSelection,
+) -> Result<()> {
+    if !extensions.matches(path) {
         return Err(GlintIndexError::Other("unsupported file type".into()));
     }
 
@@ -730,6 +745,19 @@ mod tests {
         FileWatcher::handle_notify_event(&tx, &notify_event);
 
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn watcher_file_processing_respects_extension_selection() {
+        let (tmp, service) = setup();
+        let path = tmp.path().join("note.rs");
+        fs::write(&path, "fn watcher_test() {}").unwrap();
+
+        let txt_only = ExtensionSelection::new(["txt"]).unwrap();
+        assert!(process_file(&path, &service, &txt_only).is_err());
+
+        let rs_enabled = ExtensionSelection::new(["rs"]).unwrap();
+        assert!(process_file(&path, &service, &rs_enabled).is_ok());
     }
 
     #[test]

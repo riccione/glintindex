@@ -21,6 +21,18 @@ pub fn load(path: &Path) -> Result<AppConfig> {
     let contents = std::fs::read_to_string(path)?;
     let mut config: AppConfig = toml::from_str(&contents)?;
     expand_tilde(&mut config.index_directory);
+
+    let had_extensions = !config.indexed_extensions.is_empty();
+    let sanitized = crate::config::extensions::sanitize_extensions(&config.indexed_extensions);
+    config.indexed_extensions = if sanitized.is_empty() && had_extensions {
+        tracing::warn!(
+            target: "glintindex::config",
+            "all configured file extensions were invalid; using built-in defaults"
+        );
+        crate::config::extensions::builtin_extensions()
+    } else {
+        sanitized
+    };
     Ok(config)
 }
 
@@ -68,8 +80,18 @@ fn default_index_directory_display() -> String {
 
 /// Generates the default configuration file content with the
 /// platform-specific index directory path.
+fn default_extensions_toml() -> String {
+    let mut out = String::from("[\n");
+    for extension in crate::config::extensions::builtin_extensions() {
+        out.push_str(&format!("  \"{extension}\",\n"));
+    }
+    out.push(']');
+    out
+}
+
 fn default_config_content() -> String {
     let index_dir = default_index_directory_display();
+    let indexed_extensions = default_extensions_toml();
     format!(
         r#"# GlintIndex Configuration
 #
@@ -90,6 +112,10 @@ ignored_folders = [
   "__pycache__",
   ".DS_Store",
 ]
+
+# File extensions to index (without a leading dot).
+# Extensions without a built-in parser are read as plain text.
+indexed_extensions = {indexed_extensions}
 
 # Directory where the search index is stored.
 index_directory = "{index_dir}"
@@ -196,6 +222,55 @@ mod tests {
         let dir = std::env::temp_dir().join("glintindex_test");
         std::fs::create_dir_all(&dir).ok();
         dir.join(format!("{name}.toml"))
+    }
+
+    #[test]
+    fn load_missing_extensions_uses_builtin_defaults() {
+        let path = temp_config_path("legacy_extensions");
+        std::fs::write(
+            &path,
+            r#"indexed_folders = []
+ignored_folders = []
+index_directory = "/tmp/index"
+theme = "system"
+max_preview_size = 200
+"#,
+        )
+        .unwrap();
+
+        let config = load(&path).unwrap();
+        assert_eq!(
+            config.indexed_extensions,
+            crate::config::builtin_extensions()
+        );
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn load_normalizes_and_filters_extensions() {
+        let path = temp_config_path("normalize_extensions");
+        std::fs::write(
+            &path,
+            r#"indexed_folders = []
+ignored_folders = []
+index_directory = "/tmp/index"
+theme = "system"
+max_preview_size = 200
+indexed_extensions = ["RS", ".md", "bad/ext", "rs"]
+"#,
+        )
+        .unwrap();
+
+        let config = load(&path).unwrap();
+        assert_eq!(config.indexed_extensions, vec!["md", "rs"]);
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn default_config_includes_indexed_extensions() {
+        let content = default_config_content();
+        assert!(content.contains("indexed_extensions = ["));
+        assert!(content.contains("\"rs\""));
     }
 
     #[test]

@@ -24,6 +24,11 @@ pub fn default_ignored_folders() -> Vec<String> {
     ]
 }
 
+/// Returns the file extensions indexed by default.
+pub fn default_indexed_extensions() -> Vec<String> {
+    super::extensions::builtin_extensions()
+}
+
 /// Returns the default maximum preview size in characters.
 pub fn default_max_preview_size() -> usize {
     200
