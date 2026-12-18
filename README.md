@@ -191,6 +191,27 @@ glintindex-cli folders enable ~/Documents
 glintindex-cli folders disable ~/Documents
 ```
 
+### Manage file formats
+
+Indexing is restricted to configured file extensions. Built-in parser formats are enabled by default; custom extensions are read as plain text. Changes apply on the next indexing run, and files with removed extensions are pruned during that scan.
+
+```bash
+# Show enabled and available built-in formats
+glintindex-cli formats list
+
+# Enable additional extensions
+glintindex-cli formats add tex vue
+
+# Disable formats
+glintindex-cli formats remove pdf docx
+
+# Replace the enabled formats with an exact list
+glintindex-cli formats set txt md rs
+
+# Restore built-in defaults
+glintindex-cli formats reset
+```
+
 ### Search
 
 ```bash
@@ -260,7 +281,7 @@ glintindex
 - **Live search**: Results update as you type (queries of 4+ characters)
 - **File preview**: Preview with line numbers and highlighted search matches; search results show only the matching lines plus a configurable number of context lines above and below
 - **File actions**: Open files, reveal in file manager, copy file path
-- **Settings**: Configure theme (light/dark/system), font size, indexed folders, and ignored folders
+- **Settings**: Configure theme (light/dark/system), font size, indexed folders, ignored folders, and file formats to index
 - **Index management**: Index all folders, rebuild index, or clear index from the GUI
 - **Startup indexing**: Index runs automatically in the background on launch (configurable, default on)
 
@@ -270,6 +291,7 @@ Access settings via the Settings button in the toolbar:
 
 - **General**: Configure indexed and ignored folders
 - **Appearance**: Theme selection, font size (8-32pt)
+- **File Formats**: Enable or disable built-in formats, add custom text extensions, reset defaults, and trigger re-indexing
 - **Index**: View index statistics, toggle startup indexing, trigger rebuild or clear
 
 ## Configuration
@@ -289,6 +311,10 @@ indexed_folders = [
 ]
 
 ignored_folders = [".git", ".svn", ".hg", "node_modules", "__pycache__", ".DS_Store"]
+
+# File extensions to index (without a leading dot). Missing in older configs,
+# which fall back to all built-in parser extensions.
+indexed_extensions = ["txt", "md", "rs", "pdf", "docx"]
 
 index_directory = "/home/user/.local/share/glintindex/index"
 
