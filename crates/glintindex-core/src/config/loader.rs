@@ -33,7 +33,36 @@ pub fn load(path: &Path) -> Result<AppConfig> {
     } else {
         sanitized
     };
+    config.indexed_extensions = migrate_new_default_extension(
+        std::mem::take(&mut config.indexed_extensions),
+        &crate::config::extensions::builtin_extensions(),
+        "doc",
+    );
     Ok(config)
+}
+
+/// Adds a newly introduced default extension to an untouched default list.
+///
+/// Customized lists are preserved so a format the user removed is never
+/// silently re-enabled.
+fn migrate_new_default_extension(
+    stored: Vec<String>,
+    builtins: &[String],
+    added: &str,
+) -> Vec<String> {
+    if !builtins.iter().any(|ext| ext == added) {
+        return stored;
+    }
+    let previous_defaults: Vec<String> = builtins
+        .iter()
+        .filter(|ext| ext.as_str() != added)
+        .cloned()
+        .collect();
+    if stored == previous_defaults {
+        builtins.to_vec()
+    } else {
+        stored
+    }
 }
 
 /// Expands a leading `~` in a path to the user's home directory.
@@ -263,6 +292,44 @@ indexed_extensions = ["RS", ".md", "bad/ext", "rs"]
 
         let config = load(&path).unwrap();
         assert_eq!(config.indexed_extensions, vec!["md", "rs"]);
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn load_migrates_previous_default_extensions_to_include_doc() {
+        let path = temp_config_path("migrate_extensions");
+        let mut previous_defaults = crate::config::builtin_extensions();
+        previous_defaults.retain(|ext| ext != "doc");
+        let config = AppConfig {
+            index_directory: PathBuf::from("/tmp/index"),
+            indexed_extensions: previous_defaults,
+            ..AppConfig::default()
+        };
+        save(&path, &config).unwrap();
+
+        let loaded = load(&path).unwrap();
+        assert_eq!(
+            loaded.indexed_extensions,
+            crate::config::builtin_extensions()
+        );
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn load_does_not_add_doc_to_customized_extensions() {
+        let path = temp_config_path("custom_extensions_no_doc");
+        let mut custom = crate::config::builtin_extensions();
+        custom.retain(|ext| ext != "doc" && ext != "md");
+        let config = AppConfig {
+            index_directory: PathBuf::from("/tmp/index"),
+            indexed_extensions: custom.clone(),
+            ..AppConfig::default()
+        };
+        save(&path, &config).unwrap();
+
+        let loaded = load(&path).unwrap();
+        assert_eq!(loaded.indexed_extensions, custom);
+        assert!(!loaded.indexed_extensions.iter().any(|ext| ext == "doc"));
         std::fs::remove_file(&path).ok();
     }
 

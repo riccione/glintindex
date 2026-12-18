@@ -35,6 +35,7 @@ impl ParserRegistry {
     /// The registry includes parsers for:
     /// - Plain text (fallback)
     /// - PDF
+    /// - Legacy Word DOC
     /// - DOCX
     /// - XLSX
     /// - PPTX
@@ -52,6 +53,10 @@ impl ParserRegistry {
         registry
             .parsers
             .push(Box::new(super::pdf::PdfParser::new()));
+        #[cfg(feature = "parser-doc")]
+        registry
+            .parsers
+            .push(Box::new(super::doc::DocParser::new()));
         #[cfg(feature = "parser-docx")]
         registry
             .parsers
@@ -150,5 +155,14 @@ mod tests {
         let registry = ParserRegistry::new();
         assert!(registry.is_supported(Path::new("file.txt")));
         assert!(registry.is_supported(Path::new("file.rs")));
+    }
+
+    #[cfg(feature = "parser-doc")]
+    #[test]
+    fn registry_selects_doc_parser() {
+        let registry = ParserRegistry::new();
+        assert!(registry.is_supported(Path::new("legacy.doc")));
+        let parser = registry.parser_for(Path::new("legacy.doc"));
+        assert_eq!(parser.supported_extensions(), &["doc"]);
     }
 }

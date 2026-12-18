@@ -41,7 +41,7 @@ Documentation: `.txt`, `.md`, `.log`
 
 Scripts: `.sh`, `.sql`
 
-Documents: `.pdf`, `.docx`, `.xlsx`, `.pptx`, `.rtf`, `.odt`
+Documents: `.pdf`, `.doc`, `.docx`, `.xlsx`, `.pptx`, `.rtf`, `.odt`
 
 ## Dependencies
 
@@ -65,6 +65,7 @@ The `glintindex-core` crate includes optional parser features, all enabled by de
 | Feature | Description | Dependencies |
 |---------|-------------|--------------|
 | `parser-pdf` | PDF parsing | `pdf-extract` |
+| `parser-doc` | Legacy Word DOC parsing | `unword` |
 | `parser-docx` | DOCX parsing | `docx-lite`, `zip` |
 | `parser-xlsx` | XLSX parsing | `calamine` |
 | `parser-pptx` | PPTX parsing | `zip`, `quick-xml` |

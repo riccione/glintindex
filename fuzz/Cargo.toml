@@ -21,6 +21,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "fuzz_doc"
+path = "fuzz_targets/fuzz_doc.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "fuzz_xlsx"
 path = "fuzz_targets/fuzz_xlsx.rs"
 test = false
