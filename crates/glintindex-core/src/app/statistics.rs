@@ -19,6 +19,8 @@ pub struct ApplicationStatistics {
     pub indexed_documents: u64,
     /// Number of folders configured for indexing.
     pub indexed_folders: u64,
+    /// Total size of the index on disk in bytes.
+    pub index_size_bytes: u64,
     /// Result of the most recent indexing operation, if any.
     pub last_indexing_result: Option<IndexingResult>,
 }
@@ -53,8 +55,15 @@ impl ApplicationStatistics {
         Self {
             indexed_documents,
             indexed_folders,
+            index_size_bytes: 0,
             last_indexing_result: None,
         }
+    }
+
+    /// Sets the index size in bytes.
+    pub fn with_index_size_bytes(mut self, index_size_bytes: u64) -> Self {
+        self.index_size_bytes = index_size_bytes;
+        self
     }
 
     /// Sets the result of the most recent indexing operation.
@@ -122,6 +131,12 @@ mod tests {
         let stats = ApplicationStatistics::new(42, 3);
         assert_eq!(stats.indexed_documents, 42);
         assert_eq!(stats.indexed_folders, 3);
+    }
+
+    #[test]
+    fn statistics_with_index_size_bytes() {
+        let stats = ApplicationStatistics::new(42, 3).with_index_size_bytes(2_097_152);
+        assert_eq!(stats.index_size_bytes, 2_097_152);
     }
 
     #[test]

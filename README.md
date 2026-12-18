@@ -229,6 +229,8 @@ output is piped or the `NO_COLOR` environment variable is set.
 
 ### View statistics
 
+Shows indexed document/folder counts, total index size on disk, index location, and details of the last indexing run when available.
+
 ```bash
 glintindex-cli stats
 ```
@@ -293,7 +295,7 @@ Access settings via the Settings button in the toolbar:
 - **General**: Configure indexed and ignored folders
 - **Appearance**: Theme selection, font size (8-32pt)
 - **File Formats**: Enable or disable built-in formats, add custom text extensions, reset defaults, and trigger re-indexing
-- **Index**: View index statistics, toggle startup indexing, trigger rebuild or clear
+- **Index**: Toggle startup indexing, trigger index/rebuild/clear actions, and view indexed document/folder counts, total index size, index location, and last indexing run details
 
 ## Configuration
 

@@ -516,6 +516,11 @@ impl GlintApp {
         }
     }
 
+    /// Refreshes cached application statistics from the current index.
+    pub fn refresh_statistics(&mut self) {
+        self.statistics = self.service.statistics().ok();
+    }
+
     /// Starts a job from the index-management page.
     pub fn start_index_job(&mut self, kind: IndexJob) {
         let result = match kind {
