@@ -2,6 +2,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result};
 use glintindex_core::app::ApplicationService;
+use glintindex_core::format_byte_size;
 
 pub fn execute(config_path: &str) -> Result<()> {
     let service = ApplicationService::with_config_path(Path::new(config_path))
@@ -14,6 +15,10 @@ pub fn execute(config_path: &str) -> Result<()> {
     println!("Index Statistics\n");
     println!("Indexed documents: {}", stats.indexed_documents);
     println!("Indexed folders:   {}", stats.indexed_folders);
+    println!(
+        "Index size:        {}",
+        format_byte_size(stats.index_size_bytes)
+    );
     println!("Index location:    {}", service.index_path().display());
 
     if let Some(ref last) = stats.last_indexing_result {
