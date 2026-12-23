@@ -222,9 +222,99 @@ fn test_index_page_renders_index_size_and_last_run() {
 fn test_refresh_statistics_reads_current_index() {
     let (mut app, _tmp) = setup_test_app();
     app.refresh_statistics();
+    super::wait_for_statistics(&mut app);
     let stats = app.statistics.as_ref().expect("statistics available");
     assert_eq!(stats.indexed_documents, 0);
     assert!(stats.index_size_bytes > 0);
+}
+
+#[test]
+fn test_clear_index_runs_without_blocking_and_refreshes_statistics() {
+    use glintindex_core::traits::{DocumentIndexer, SearchEngine};
+
+    let (mut app, _tmp) = setup_test_app();
+    {
+        let handle = app.service.index_service_handle();
+        let service = handle.lock().unwrap();
+        service
+            .add_document(&glintindex_core::Document::new(
+                std::path::PathBuf::from("/tmp/to-clear.txt"),
+                5,
+                std::time::SystemTime::now(),
+                "clear".to_string(),
+            ))
+            .unwrap();
+        service.commit().unwrap();
+        service.reload_reader().unwrap();
+    }
+
+    app.refresh_statistics();
+    super::wait_for_statistics(&mut app);
+    assert_eq!(app.statistics.as_ref().unwrap().indexed_documents, 1);
+
+    app.start_index_job(crate::app::IndexJob::Clear);
+    assert!(matches!(app.poll, Some(crate::app::PollKind::Clear)));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while app.progress_active && std::time::Instant::now() < deadline {
+        run_ui(&mut app, 1);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    run_ui(&mut app, 1);
+    super::wait_for_statistics(&mut app);
+
+    assert!(!app.progress_active);
+    assert_eq!(app.statistics.as_ref().unwrap().indexed_documents, 0);
+    let handle = app.service.index_service_handle();
+    let service = handle.lock().unwrap();
+    assert_eq!(
+        service
+            .search(&glintindex_core::SearchQuery::new("clear"))
+            .unwrap()
+            .total,
+        0
+    );
+}
+
+#[test]
+fn test_statistics_refresh_does_not_block_while_index_locked() {
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    let (mut app, _tmp) = setup_test_app();
+    app.statistics =
+        Some(glintindex_core::ApplicationStatistics::new(777, 0).with_index_size_bytes(0));
+
+    let handle = app.service.index_service_handle();
+    let (locked_tx, locked_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let holder = std::thread::spawn(move || {
+        let _guard = handle.lock().unwrap();
+        locked_tx.send(()).unwrap();
+        let _ = release_rx.recv_timeout(Duration::from_secs(3));
+    });
+    locked_rx.recv().unwrap();
+
+    let started = Instant::now();
+    app.refresh_statistics();
+    crate::tests::run_ui(&mut app, 1);
+    app.refresh_statistics();
+    crate::tests::run_ui(&mut app, 1);
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "statistics refresh blocked the UI while the index lock was held"
+    );
+    assert!(app.statistics_loading, "refresh remains pending");
+    let cached = app.statistics.as_ref().expect("cached statistics retained");
+    assert_eq!(cached.indexed_documents, 777);
+
+    release_tx.send(()).unwrap();
+    holder.join().unwrap();
+    super::wait_for_statistics(&mut app);
+
+    assert!(!app.statistics_loading);
+    let refreshed = app.statistics.as_ref().expect("statistics refreshed");
+    assert_eq!(refreshed.indexed_documents, 0);
+    assert!(refreshed.index_size_bytes > 0);
 }
 
 #[test]

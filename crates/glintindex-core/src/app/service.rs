@@ -624,6 +624,18 @@ impl ApplicationService {
         self.task_manager.start_index_all(&self.config)
     }
 
+    /// Starts clearing all indexed documents on a background thread.
+    ///
+    /// Shares the serialized task slot with indexing and rebuilding, so
+    /// callers return immediately and never wait on the index mutex.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a job is already running.
+    pub fn start_clear(&self) -> Result<JobId> {
+        self.task_manager.start_clear(&self.config)
+    }
+
     /// Starts rebuilding the index on a background thread.
     ///
     /// Returns the job ID immediately. The actual rebuild happens

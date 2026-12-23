@@ -11,6 +11,7 @@ mod file_actions;
 mod preview_job;
 mod preview_model;
 mod search;
+mod stats_job;
 mod theme;
 mod ui;
 

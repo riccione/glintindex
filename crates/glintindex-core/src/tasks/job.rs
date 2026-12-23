@@ -38,6 +38,8 @@ pub enum JobType {
     IndexAll,
     /// Rebuild the entire search index from scratch.
     RebuildIndex,
+    /// Clear all indexed documents.
+    ClearIndex,
 }
 
 impl fmt::Display for JobType {
@@ -45,6 +47,7 @@ impl fmt::Display for JobType {
         match self {
             JobType::IndexAll => write!(f, "Index All"),
             JobType::RebuildIndex => write!(f, "Rebuild Index"),
+            JobType::ClearIndex => write!(f, "Clear Index"),
         }
     }
 }
