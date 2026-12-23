@@ -530,6 +530,35 @@ fn appearance_page(app: &mut GlintApp, ui: &mut egui::Ui) {
 
 // ── Indexed Folders ────────────────────────────────────────────
 
+pub(crate) const INDEXED_ROW_PATH_ACTION_GAP: f32 = 16.0;
+pub(crate) const INDEXED_ROW_TAG_PATH_GAP: f32 = 8.0;
+pub(crate) const INDEXED_ROW_ACTION_GAP: f32 = 8.0;
+pub(crate) const INDEXED_ROW_PATH_TRAILING_INSET: f32 = 2.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct IndexedRowMetrics {
+    pub(crate) left_width: f32,
+    pub(crate) path_width: f32,
+    pub(crate) label_width: f32,
+}
+
+/// Computes the horizontal regions of an indexed-folder row, keeping an
+/// explicit clearance between the path and the right-aligned actions.
+pub(crate) fn indexed_row_metrics(
+    row_width: f32,
+    action_width: f32,
+    tag_width: f32,
+) -> IndexedRowMetrics {
+    let left_width = (row_width - action_width - INDEXED_ROW_PATH_ACTION_GAP).max(0.0);
+    let path_width = (left_width - tag_width - INDEXED_ROW_TAG_PATH_GAP).max(0.0);
+    let label_width = (path_width - INDEXED_ROW_PATH_TRAILING_INSET).max(0.0);
+    IndexedRowMetrics {
+        left_width,
+        path_width,
+        label_width,
+    }
+}
+
 fn indexed_folders_page(app: &mut GlintApp, ui: &mut egui::Ui) {
     page_header(ui, "Indexed Folders");
     let palette = Palette::of(ui);
@@ -569,22 +598,22 @@ fn indexed_folders_page(app: &mut GlintApp, ui: &mut egui::Ui) {
     }
 
     ui.scope(|ui| {
-        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
         for (path, enabled) in folders {
             let path_display = path.display().to_string();
             let row_width = ui.available_width();
-            let gap = ui.spacing().item_spacing.x;
             let toggle_width = outlined_action_width(ui, "Disable", palette)
                 .max(outlined_action_width(ui, "Enable", palette));
             let remove_width = outlined_action_width(ui, "Remove", palette);
-            let action_width = toggle_width + gap + remove_width;
-            let left_width = (row_width - action_width - gap).max(0.0);
+            let action_width = toggle_width + INDEXED_ROW_ACTION_GAP + remove_width;
+            let (tag_width, tag_height) = status_tag_size(ui, palette);
+            let metrics = indexed_row_metrics(row_width, action_width, tag_width);
             let row_height = ui
                 .spacing()
                 .interact_size
                 .y
                 .max(ui.text_style_height(&TextStyle::Monospace))
-                .max(ui.text_style_height(&TextStyle::Small) + 4.0)
+                .max(tag_height)
                 + 12.0;
 
             let row = ui.allocate_ui_with_layout(
@@ -592,31 +621,37 @@ fn indexed_folders_page(app: &mut GlintApp, ui: &mut egui::Ui) {
                 Layout::left_to_right(Align::Center),
                 |ui| {
                     ui.allocate_ui_with_layout(
-                        egui::vec2(left_width, row_height),
+                        egui::vec2(metrics.left_width, row_height),
                         Layout::left_to_right(Align::Center),
                         |ui| {
-                            let (tag_width, tag_height) = status_tag_size(ui, palette);
                             status_tag(ui, enabled, tag_width, tag_height, palette);
+                            ui.add_space(INDEXED_ROW_TAG_PATH_GAP);
 
-                            let path_width = ui.available_width().max(1.0);
-                            ui.allocate_ui_with_layout(
-                                egui::vec2(path_width, row_height),
-                                Layout::left_to_right(Align::Center),
-                                |ui| {
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(path_display.clone())
-                                                .text_style(TextStyle::Monospace)
-                                                .color(palette.text_primary),
+                            if metrics.path_width > 0.0 {
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(metrics.path_width, row_height),
+                                    Layout::left_to_right(Align::Center),
+                                    |ui| {
+                                        let clip_rect = ui.max_rect();
+                                        ui.set_clip_rect(clip_rect);
+                                        ui.add_sized(
+                                            [metrics.label_width, row_height],
+                                            egui::Label::new(
+                                                RichText::new(path_display.clone())
+                                                    .text_style(TextStyle::Monospace)
+                                                    .color(palette.text_primary),
+                                            )
+                                            .truncate()
+                                            .selectable(true),
                                         )
-                                        .truncate()
-                                        .selectable(true),
-                                    )
-                                    .on_hover_text(path_display.clone());
-                                },
-                            );
+                                        .on_hover_text(path_display.clone());
+                                    },
+                                );
+                            }
                         },
                     );
+
+                    ui.add_space(INDEXED_ROW_PATH_ACTION_GAP);
 
                     ui.allocate_ui_with_layout(
                         egui::vec2(action_width, row_height),
@@ -632,6 +667,8 @@ fn indexed_folders_page(app: &mut GlintApp, ui: &mut egui::Ui) {
                             {
                                 let _ = app.service.remove_folder(&path);
                             }
+
+                            ui.add_space(INDEXED_ROW_ACTION_GAP);
 
                             let toggle_label = if enabled { "Disable" } else { "Enable" };
                             if crate::theme::outlined_button(

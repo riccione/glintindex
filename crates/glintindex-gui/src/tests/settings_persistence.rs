@@ -163,6 +163,30 @@ fn test_settings_appearance_click_persists_theme() {
 }
 
 #[test]
+fn test_indexed_folder_row_geometry_reserves_path_action_gap() {
+    use crate::ui::settings::{
+        INDEXED_ROW_PATH_ACTION_GAP, INDEXED_ROW_PATH_TRAILING_INSET, INDEXED_ROW_TAG_PATH_GAP,
+        indexed_row_metrics,
+    };
+
+    let (row_width, action_width, tag_width) = (700.0_f32, 180.0_f32, 64.0_f32);
+    let metrics = indexed_row_metrics(row_width, action_width, tag_width);
+
+    let path_left = tag_width + INDEXED_ROW_TAG_PATH_GAP;
+    let path_right = path_left + metrics.path_width;
+    let actions_left = row_width - action_width;
+    assert!(
+        path_right + INDEXED_ROW_PATH_ACTION_GAP <= actions_left + f32::EPSILON,
+        "path must leave a clear gap before the action cluster"
+    );
+    assert!(metrics.label_width >= 0.0);
+    assert!(
+        metrics.label_width <= metrics.path_width - INDEXED_ROW_PATH_TRAILING_INSET + f32::EPSILON
+    );
+    assert!(metrics.left_width <= row_width);
+}
+
+#[test]
 fn test_indexed_folders_page_renders_long_paths() {
     let (mut app, tmp) = setup_test_app();
     let long_folder = tmp
