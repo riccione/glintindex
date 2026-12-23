@@ -5,11 +5,15 @@
 
 use std::path::PathBuf;
 
-use eframe::egui::{self, Align, Layout, RichText};
+use eframe::egui::{
+    self, Align, Align2, CornerRadius, FocusDirection, FontId, Key, Layout, Modifiers,
+    PointerButton, RichText, Sense, Stroke, StrokeKind, TextStyle, WidgetInfo,
+};
 
 use crate::app::{GlintApp, IndexJob, SettingsPage, View};
 use crate::search::query_eligible;
 use crate::theme::Palette;
+use glintindex_core::Theme;
 
 /// Application version from Cargo.toml at compile time.
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -204,20 +208,291 @@ fn general_page(app: &mut GlintApp, ui: &mut egui::Ui) {
 
 // ── Appearance ─────────────────────────────────────────────────
 
+const THEME_OPTIONS: [(Theme, &str); 3] = [
+    (Theme::System, "System"),
+    (Theme::Light, "Light"),
+    (Theme::Dark, "Dark"),
+];
+
+/// Index of `theme` in the theme selector.
+fn theme_index(theme: Theme) -> usize {
+    THEME_OPTIONS
+        .iter()
+        .position(|(candidate, _)| *candidate == theme)
+        .unwrap_or(0)
+}
+
+/// Steps through theme options, wrapping at both ends.
+pub(crate) fn step_theme(current: Theme, delta: i8) -> Theme {
+    let len = THEME_OPTIONS.len() as i8;
+    let next = (theme_index(current) as i8 + delta).rem_euclid(len) as usize;
+    THEME_OPTIONS[next].0
+}
+
+/// Whether the segmented theme control should fall back to a dropdown.
+pub(crate) fn use_theme_dropdown(required_width: f32, available_width: f32) -> bool {
+    required_width > available_width
+}
+
+/// Draws the theme selector, returning a newly selected theme.
+fn theme_selector(ui: &mut egui::Ui, current: Theme) -> Option<Theme> {
+    let palette = Palette::of(ui);
+    let font_id = ui
+        .style()
+        .text_styles
+        .get(&TextStyle::Body)
+        .cloned()
+        .unwrap_or_else(|| FontId::proportional(14.0));
+
+    let mut widest = 0.0_f32;
+    let mut tallest = 0.0_f32;
+    for (_, label) in THEME_OPTIONS {
+        let galley =
+            ui.painter()
+                .layout_no_wrap(label.to_owned(), font_id.clone(), palette.text_primary);
+        widest = widest.max(galley.size().x);
+        tallest = tallest.max(galley.size().y);
+    }
+
+    let segment_padding = 12.0;
+    let segment_width = (widest + segment_padding * 2.0).max(64.0);
+    let height = ui
+        .spacing()
+        .interact_size
+        .y
+        .max(tallest + ui.spacing().button_padding.y * 2.0);
+    let required_width = segment_width * THEME_OPTIONS.len() as f32;
+
+    if use_theme_dropdown(required_width, ui.available_width()) {
+        return theme_dropdown(ui, current);
+    }
+
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(required_width, height), Sense::click());
+
+    let focus_state_id = response.id.with("focus_visible");
+    let mut focus_visible = ui
+        .data(|data| data.get_temp::<bool>(focus_state_id))
+        .unwrap_or(false);
+    if response.gained_focus() {
+        focus_visible = response
+            .focused_via()
+            .is_some_and(|direction| direction != FocusDirection::None);
+    }
+    if response.lost_focus() {
+        focus_visible = false;
+    }
+
+    let mut displayed = current;
+    let mut selected = None;
+
+    if response.has_focus() {
+        let previous = ui.input_mut(|input| {
+            input.consume_key(Modifiers::NONE, Key::ArrowLeft)
+                || input.consume_key(Modifiers::NONE, Key::ArrowUp)
+        });
+        let next = ui.input_mut(|input| {
+            input.consume_key(Modifiers::NONE, Key::ArrowRight)
+                || input.consume_key(Modifiers::NONE, Key::ArrowDown)
+        });
+        let first = ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Home));
+        let last = ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::End));
+
+        if previous || next || first || last {
+            displayed = if first {
+                THEME_OPTIONS[0].0
+            } else if last {
+                THEME_OPTIONS[THEME_OPTIONS.len() - 1].0
+            } else if previous {
+                step_theme(displayed, -1)
+            } else {
+                step_theme(displayed, 1)
+            };
+            selected = Some(displayed);
+            focus_visible = true;
+        }
+    }
+
+    if response.clicked_by(PointerButton::Primary) {
+        if let Some(pointer) = response.interact_pointer_pos() {
+            let index = (((pointer.x - rect.left()) / segment_width).floor() as usize)
+                .min(THEME_OPTIONS.len() - 1);
+            displayed = THEME_OPTIONS[index].0;
+            selected = Some(displayed);
+        }
+        response.request_focus();
+        focus_visible = false;
+    }
+
+    if !response.has_focus() {
+        focus_visible = false;
+    }
+    ui.data_mut(|data| data.insert_temp(focus_state_id, focus_visible));
+
+    let selected_index = theme_index(displayed);
+    response.widget_info(|| {
+        WidgetInfo::selected(
+            egui::Role::RadioButton,
+            true,
+            true,
+            THEME_OPTIONS[selected_index].1,
+        )
+    });
+
+    let hovered_index = response.hover_pos().map(|pointer| {
+        (((pointer.x - rect.left()) / segment_width).floor() as usize).min(THEME_OPTIONS.len() - 1)
+    });
+    let painter = ui.painter();
+    let outer_radius = CornerRadius::same(2);
+
+    for (index, (theme, label)) in THEME_OPTIONS.iter().enumerate() {
+        let segment_rect = egui::Rect::from_min_max(
+            egui::pos2(rect.left() + segment_width * index as f32, rect.top()),
+            egui::pos2(
+                rect.left() + segment_width * (index + 1) as f32,
+                rect.bottom(),
+            ),
+        );
+        let radius = segment_radius(index, outer_radius);
+        let is_selected = *theme == displayed;
+        painter.rect_filled(segment_rect, radius, palette.panel_bg);
+        if is_selected {
+            painter.rect_filled(segment_rect, radius, palette.accent_soft);
+        } else if hovered_index == Some(index) {
+            painter.rect_filled(segment_rect, radius, palette.input_bg);
+        }
+
+        let text_color = if is_selected || hovered_index == Some(index) {
+            palette.text_primary
+        } else {
+            palette.text_secondary
+        };
+        painter.text(
+            segment_rect.center(),
+            Align2::CENTER_CENTER,
+            *label,
+            font_id.clone(),
+            text_color,
+        );
+    }
+
+    painter.rect_stroke(
+        rect,
+        outer_radius,
+        Stroke::new(1.0, palette.border),
+        StrokeKind::Inside,
+    );
+    for index in 1..THEME_OPTIONS.len() {
+        let x = rect.left() + segment_width * index as f32;
+        painter.rect_filled(
+            egui::Rect::from_min_max(
+                egui::pos2(x - 0.5, rect.top() + 1.0),
+                egui::pos2(x + 0.5, rect.bottom() - 1.0),
+            ),
+            0.0,
+            palette.border,
+        );
+    }
+
+    let selected_rect = segment_rect(rect, selected_index, segment_width);
+    let selected_radius = segment_radius(selected_index, outer_radius);
+    painter.rect_stroke(
+        selected_rect,
+        selected_radius,
+        Stroke::new(1.0, palette.accent),
+        StrokeKind::Inside,
+    );
+
+    if response.has_focus() && focus_visible {
+        painter.rect_stroke(
+            selected_rect.expand(2.0),
+            selected_radius,
+            Stroke::new(2.0, palette.accent),
+            StrokeKind::Middle,
+        );
+    }
+
+    selected
+}
+
+fn segment_rect(rect: egui::Rect, index: usize, segment_width: f32) -> egui::Rect {
+    egui::Rect::from_min_max(
+        egui::pos2(rect.left() + segment_width * index as f32, rect.top()),
+        egui::pos2(
+            rect.left() + segment_width * (index + 1) as f32,
+            rect.bottom(),
+        ),
+    )
+}
+
+fn segment_radius(index: usize, outer: CornerRadius) -> CornerRadius {
+    match index {
+        0 => CornerRadius {
+            nw: outer.nw,
+            sw: outer.sw,
+            ..CornerRadius::ZERO
+        },
+        _ if index == THEME_OPTIONS.len() - 1 => CornerRadius {
+            ne: outer.ne,
+            se: outer.se,
+            ..CornerRadius::ZERO
+        },
+        _ => CornerRadius::ZERO,
+    }
+}
+
+/// Narrow-width fallback for the theme selector.
+fn theme_dropdown(ui: &mut egui::Ui, current: Theme) -> Option<Theme> {
+    let palette = Palette::of(ui);
+    let mut choice = current;
+    let mut selected = None;
+
+    ui.scope(|ui| {
+        let visuals = &mut ui.style_mut().visuals;
+        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, palette.border);
+        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, palette.accent);
+        visuals.widgets.active.bg_stroke = Stroke::new(2.0, palette.accent);
+        visuals.widgets.open.bg_stroke = Stroke::new(1.0, palette.border);
+        for widget in [
+            &mut visuals.widgets.inactive,
+            &mut visuals.widgets.hovered,
+            &mut visuals.widgets.active,
+            &mut visuals.widgets.open,
+        ] {
+            widget.corner_radius = CornerRadius::same(2);
+        }
+
+        egui::ComboBox::from_id_salt("theme_selector")
+            .selected_text(
+                RichText::new(THEME_OPTIONS[theme_index(current)].1).text_style(TextStyle::Body),
+            )
+            .show_ui(ui, |ui| {
+                for (theme, label) in THEME_OPTIONS {
+                    if ui
+                        .selectable_value(
+                            &mut choice,
+                            theme,
+                            RichText::new(label).text_style(TextStyle::Body),
+                        )
+                        .clicked()
+                    {
+                        selected = Some(theme);
+                    }
+                }
+            });
+    });
+
+    selected
+}
+
 fn appearance_page(app: &mut GlintApp, ui: &mut egui::Ui) {
     page_header(ui, "Appearance");
 
     ui.label(RichText::new("Theme").strong());
     let current = app.service.config().theme;
-    for (theme, label) in [
-        (glintindex_core::Theme::System, "System"),
-        (glintindex_core::Theme::Light, "Light"),
-        (glintindex_core::Theme::Dark, "Dark"),
-    ] {
-        if ui.selectable_label(current == theme, label).clicked() {
-            let _ = app.service.set_theme(theme);
-            app.applied_theme = None;
-        }
+    if let Some(theme) = theme_selector(ui, current) {
+        let _ = app.service.set_theme(theme);
+        app.applied_theme = None;
     }
 
     ui.add_space(8.0);

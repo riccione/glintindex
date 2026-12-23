@@ -8,6 +8,7 @@ use glintindex_core::Theme;
 
 use crate::app::{GlintApp, SettingsPage, View};
 use crate::theme::{Palette, apply_theme, configure_slider_style, visuals};
+use crate::ui::settings::{step_theme, use_theme_dropdown};
 
 use super::{run_ui, setup_test_app, test_context};
 
@@ -179,6 +180,22 @@ fn test_font_size_readout_digits_have_tabular_advance_widths() {
         assert_eq!(width("11"), width("22"));
         assert_eq!(width("1234"), width("5678"));
     });
+}
+
+#[test]
+fn test_theme_segments_step_and_wrap() {
+    assert_eq!(step_theme(Theme::System, 1), Theme::Light);
+    assert_eq!(step_theme(Theme::Light, 1), Theme::Dark);
+    assert_eq!(step_theme(Theme::Dark, 1), Theme::System);
+    assert_eq!(step_theme(Theme::System, -1), Theme::Dark);
+    assert_eq!(step_theme(Theme::Light, -1), Theme::System);
+}
+
+#[test]
+fn test_theme_selector_falls_back_only_when_width_is_constrained() {
+    assert!(!use_theme_dropdown(180.0, 180.0));
+    assert!(!use_theme_dropdown(180.0, 240.0));
+    assert!(use_theme_dropdown(180.0, 179.0));
 }
 
 #[test]
