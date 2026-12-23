@@ -1,13 +1,13 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::UNIX_EPOCH;
 
 use notify::{Event as NotifyEvent, RecommendedWatcher, RecursiveMode, Watcher};
 
 use crate::config::{ExtensionSelection, IgnoreMatcher};
 use crate::error::{GlintIndexError, Result};
 use crate::index::IndexService;
-use crate::model::Document;
+use crate::index::{CONTENT_STATE_INDEXED, CONTENT_STATE_METADATA_ONLY, CONTENT_STATE_UNAVAILABLE};
+use crate::parser::ParserRegistry;
 use crate::traits::DocumentIndexer;
 
 use super::events::WatchEvent;
@@ -50,6 +50,9 @@ pub struct FileWatcher {
     watched_dirs: Vec<PathBuf>,
     ignore_rules: IgnoreMatcher,
     extensions: ExtensionSelection,
+    parser_registry: ParserRegistry,
+    extract_image_metadata: bool,
+    max_file_size_bytes: u64,
 }
 
 impl FileWatcher {
@@ -72,6 +75,9 @@ impl FileWatcher {
             watched_dirs: Vec::new(),
             ignore_rules: IgnoreMatcher::with_defaults(&[]),
             extensions: ExtensionSelection::builtin(),
+            parser_registry: ParserRegistry::new(),
+            extract_image_metadata: false,
+            max_file_size_bytes: 50 * 1024 * 1024,
         })
     }
 
@@ -95,13 +101,28 @@ impl FileWatcher {
             watched_dirs: Vec::new(),
             ignore_rules: IgnoreMatcher::with_defaults(custom_ignores),
             extensions: ExtensionSelection::builtin(),
+            parser_registry: ParserRegistry::new(),
+            extract_image_metadata: false,
+            max_file_size_bytes: 50 * 1024 * 1024,
         })
     }
 
-    /// Restricts indexing to the configured file extensions.
+    /// Sets the configured content extensions.
     pub fn with_extensions(mut self, extensions: &[String]) -> Self {
         self.extensions =
             ExtensionSelection::from_normalized(crate::config::sanitize_extensions(extensions));
+        self
+    }
+
+    /// Enables or disables extraction of safe image metadata.
+    pub fn with_image_metadata(mut self, enabled: bool) -> Self {
+        self.extract_image_metadata = enabled;
+        self
+    }
+
+    /// Sets the maximum file size read for content extraction.
+    pub fn with_max_file_size(mut self, bytes: u64) -> Self {
+        self.max_file_size_bytes = bytes;
         self
     }
 
@@ -297,7 +318,14 @@ impl FileWatcher {
 
         match event {
             WatchEvent::Created(path) | WatchEvent::Modified(path) => {
-                if let Err(err) = process_file(path, &self.index_service, &self.extensions) {
+                if let Err(err) = process_file(
+                    path,
+                    &self.index_service,
+                    &self.parser_registry,
+                    &self.extensions,
+                    self.extract_image_metadata,
+                    self.max_file_size_bytes,
+                ) {
                     let file_size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
                     let extension = path
                         .extension()
@@ -362,40 +390,32 @@ impl FileWatcher {
 fn process_file(
     path: &Path,
     index_service: &Arc<Mutex<IndexService>>,
+    parser_registry: &ParserRegistry,
     extensions: &ExtensionSelection,
+    extract_image_metadata: bool,
+    max_file_size_bytes: u64,
 ) -> Result<()> {
-    if !extensions.matches(path) {
-        return Err(GlintIndexError::Other("unsupported file type".into()));
-    }
-
-    let bytes = std::fs::read(path).map_err(|e| {
-        GlintIndexError::Io(std::io::Error::other(format!(
-            "failed to read {}: {e}",
-            path.display()
-        )))
-    })?;
-
-    if crate::scanner::parser::is_likely_binary(&bytes) {
-        return Err(GlintIndexError::Other("binary file detected".into()));
-    }
-
-    let content = String::from_utf8_lossy(&bytes).into_owned();
-    let metadata = std::fs::metadata(path).map_err(|e| {
-        GlintIndexError::Io(std::io::Error::other(format!(
-            "failed to read metadata for {}: {e}",
-            path.display()
-        )))
-    })?;
-
-    let size = metadata.len();
-    let modified = metadata.modified().unwrap_or(UNIX_EPOCH);
-    let document = Document::new(path.to_path_buf(), size, modified, content);
+    let wants_content = crate::scanner::wants_content(path, extensions, extract_image_metadata);
+    let document = crate::scanner::extract_document(
+        path,
+        parser_registry,
+        extensions,
+        extract_image_metadata,
+        max_file_size_bytes,
+    )?;
+    let content_state = if !wants_content {
+        CONTENT_STATE_METADATA_ONLY
+    } else if document.is_metadata_only {
+        CONTENT_STATE_UNAVAILABLE
+    } else {
+        CONTENT_STATE_INDEXED
+    };
 
     let service = index_service
         .lock()
         .map_err(|e| GlintIndexError::Other(format!("index service lock poisoned: {e}")))?;
 
-    service.update_document(&document)?;
+    service.update_document_with_content_state(&document, content_state)?;
 
     service.commit()?;
     service.reload_reader()?;
@@ -420,7 +440,9 @@ fn remove_document(path: &Path, index_service: &Arc<Mutex<IndexService>>) -> Res
 mod tests {
     use super::*;
     use crate::index::IndexService;
+    use crate::traits::SearchEngine;
     use std::fs;
+    use std::time::UNIX_EPOCH;
     use tempfile::TempDir;
 
     fn setup() -> (TempDir, Arc<Mutex<IndexService>>) {
@@ -789,16 +811,36 @@ mod tests {
     }
 
     #[test]
-    fn watcher_file_processing_respects_extension_selection() {
+    fn watcher_file_processing_respects_content_selection() {
         let (tmp, service) = setup();
         let path = tmp.path().join("note.rs");
         fs::write(&path, "fn watcher_test() {}").unwrap();
+        let registry = ParserRegistry::new();
 
         let txt_only = ExtensionSelection::new(["txt"]).unwrap();
-        assert!(process_file(&path, &service, &txt_only).is_err());
+        assert!(process_file(&path, &service, &registry, &txt_only, false, 1024 * 1024).is_ok());
+        {
+            let svc = service.lock().unwrap();
+            let results = svc
+                .search(&crate::SearchQuery::new("watcher_test"))
+                .unwrap();
+            assert!(
+                results.is_empty(),
+                "unselected content must not be searched"
+            );
+            let by_name = svc.search(&crate::SearchQuery::new("note")).unwrap();
+            assert_eq!(by_name.total, 1, "filename remains searchable");
+        }
 
         let rs_enabled = ExtensionSelection::new(["rs"]).unwrap();
-        assert!(process_file(&path, &service, &rs_enabled).is_ok());
+        assert!(process_file(&path, &service, &registry, &rs_enabled, false, 1024 * 1024).is_ok());
+        {
+            let svc = service.lock().unwrap();
+            let results = svc
+                .search(&crate::SearchQuery::new("watcher_test"))
+                .unwrap();
+            assert_eq!(results.total, 1, "selected content becomes searchable");
+        }
     }
 
     #[test]

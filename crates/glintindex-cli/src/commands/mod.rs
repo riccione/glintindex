@@ -92,10 +92,10 @@ pub enum Command {
     ///   glintindex folders disable ~/Documents
     Folders(folders::FoldersArgs),
 
-    /// Manage file formats included in indexing
+    /// Manage content-extraction formats and image metadata
     ///
-    /// List, add, remove, replace, or reset the file extensions that
-    /// GlintIndex indexes.
+    /// Configure which extensions have their contents extracted. Every
+    /// non-ignored file remains searchable by filename and path.
     ///
     /// # Examples
     ///
@@ -104,6 +104,7 @@ pub enum Command {
     ///   glintindex formats remove pdf
     ///   glintindex formats set txt md rs
     ///   glintindex formats reset
+    ///   glintindex formats image-metadata on
     Formats(formats::FormatsArgs),
 
     /// Clear all indexed documents

@@ -34,3 +34,4 @@ pub use service::FilesystemScanner;
 pub use statistics::ScannerStatistics;
 
 mod service;
+pub(crate) use service::{extract_document, wants_content};

@@ -387,8 +387,9 @@ fn file_formats_page(app: &mut GlintApp, ui: &mut egui::Ui) {
     page_header(ui, "File Formats");
 
     ui.weak(
-        "Choose which file extensions are indexed. Extensions without a built-in \
-         parser are read as plain text; binary files are still skipped.",
+        "Choose which file extensions have their contents indexed. All non-ignored \
+         files remain searchable by filename and path. Custom extensions are read \
+         as plain text when they contain text.",
     );
     ui.weak("Changes apply on the next indexing run.");
     ui.add_space(8.0);
@@ -448,12 +449,9 @@ fn file_formats_page(app: &mut GlintApp, ui: &mut egui::Ui) {
     ui.add_space(8.0);
     ui.separator();
     ui.add_space(8.0);
-    ui.label(RichText::new(format!("Enabled formats ({})", enabled.len())).strong());
+    ui.label(RichText::new(format!("Content formats ({})", enabled.len())).strong());
     if enabled.is_empty() {
-        ui.colored_label(
-            ui.visuals().warn_fg_color,
-            "No formats enabled — no files will be indexed.",
-        );
+        ui.weak("No content formats enabled — files are searchable by filename/path only.");
     }
     let custom: Vec<&String> = enabled
         .iter()
@@ -479,7 +477,7 @@ fn file_formats_page(app: &mut GlintApp, ui: &mut egui::Ui) {
     ui.separator();
     ui.add_space(8.0);
     ui.label(RichText::new("Built-in formats").strong());
-    ui.weak("Check the formats you want indexed.");
+    ui.weak("Check the formats whose contents should be indexed.");
     ui.add_space(4.0);
 
     let mut toggle: Option<(String, bool)> = None;
@@ -505,6 +503,32 @@ fn file_formats_page(app: &mut GlintApp, ui: &mut egui::Ui) {
             app.service.remove_indexed_extension(&extension)
         };
         app.format_error = result.err().map(|err| err.to_string());
+    }
+
+    ui.add_space(8.0);
+    ui.separator();
+    ui.add_space(8.0);
+    ui.label(RichText::new("Image metadata").strong());
+    let available = glintindex_core::image_metadata_available();
+    let mut extract = app.service.extract_image_metadata();
+    let checkbox = ui.add_enabled(
+        available,
+        egui::Checkbox::new(&mut extract, "Extract EXIF metadata from images"),
+    );
+    if checkbox.changed() {
+        match app.service.set_extract_image_metadata(extract) {
+            Ok(()) => app.format_error = None,
+            Err(err) => app.format_error = Some(err.to_string()),
+        }
+    }
+    if available {
+        ui.weak(
+            "Indexes safe descriptive fields such as dimensions, camera make/model, \
+             capture date, description, and software. GPS coordinates and personal \
+             identifiers are never extracted. Re-index images after changing this.",
+        );
+    } else {
+        ui.weak("Image metadata extraction is not available in this build.");
     }
 
     ui.add_space(8.0);

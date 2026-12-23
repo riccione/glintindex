@@ -16,6 +16,13 @@ use super::mapper::{document_to_tantivy, tantivy_to_search_result};
 use super::schema::{IndexFields, create_schema};
 use super::statistics::IndexStatistics;
 
+/// Content-policy state stored in `FileMetadata::parser_version`.
+pub const CONTENT_STATE_METADATA_ONLY: i32 = 0;
+/// Content extraction succeeded or EXIF metadata was extracted.
+pub const CONTENT_STATE_INDEXED: i32 = 1;
+/// Content extraction was requested but unavailable (binary, corrupt, too large).
+pub const CONTENT_STATE_UNAVAILABLE: i32 = 2;
+
 /// Minimum token length for distance-1 typo tolerance.
 ///
 /// Short tokens (3–4 chars) use pure starts-with matching only: one edit
@@ -148,7 +155,7 @@ impl IndexService {
     }
 
     /// Buffers a metadata record for later batch flush to SQLite.
-    fn buffer_metadata(&self, document: &Document) {
+    fn buffer_metadata(&self, document: &Document, content_state: i32) {
         let meta = FileMetadata {
             path: document.path.to_string_lossy().to_string(),
             size: document.size as i64,
@@ -159,7 +166,7 @@ impl IndexService {
                 .unwrap_or(0),
             hash: None,
             mime: None,
-            parser_version: 1,
+            parser_version: content_state,
             indexed_at: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs() as i64)
@@ -492,6 +499,33 @@ impl IndexService {
         let snippet = snippet_generator.snippet_from_doc(doc);
         Some(snippet.to_html())
     }
+    /// Updates a document and records its content-policy state.
+    ///
+    /// `content_state` distinguishes files intentionally indexed by
+    /// filename only from files whose content extraction was attempted but
+    /// unavailable, preventing repeated parsing of corrupt files while still
+    /// reprocessing files when format settings change.
+    pub fn update_document_with_content_state(
+        &self,
+        document: &Document,
+        content_state: i32,
+    ) -> Result<()> {
+        let tantivy_doc = document_to_tantivy(document, &self.fields);
+        let path_term =
+            tantivy::Term::from_field_text(self.fields.path, &document.path.to_string_lossy());
+        // SAFETY: update operations are not called concurrently.
+        unsafe {
+            (*self.writer.get()).delete_term(path_term);
+            (*self.writer.get())
+                .add_document(tantivy_doc)
+                .map_err(|e| GlintIndexError::Index(format!("failed to update document: {e}")))?;
+        }
+
+        // Buffer metadata for batch flush
+        self.buffer_metadata(document, content_state);
+
+        Ok(())
+    }
 }
 
 impl DocumentIndexer for IndexService {
@@ -507,21 +541,12 @@ impl DocumentIndexer for IndexService {
     }
 
     fn update_document(&self, document: &Document) -> Result<()> {
-        let tantivy_doc = document_to_tantivy(document, &self.fields);
-        let path_term =
-            tantivy::Term::from_field_text(self.fields.path, &document.path.to_string_lossy());
-        // SAFETY: update operations are not called concurrently.
-        unsafe {
-            (*self.writer.get()).delete_term(path_term);
-            (*self.writer.get())
-                .add_document(tantivy_doc)
-                .map_err(|e| GlintIndexError::Index(format!("failed to update document: {e}")))?;
-        }
-
-        // Buffer metadata for batch flush
-        self.buffer_metadata(document);
-
-        Ok(())
+        let state = if document.is_metadata_only {
+            CONTENT_STATE_UNAVAILABLE
+        } else {
+            CONTENT_STATE_INDEXED
+        };
+        self.update_document_with_content_state(document, state)
     }
 
     fn remove_document(&self, path: &Path) -> Result<()> {

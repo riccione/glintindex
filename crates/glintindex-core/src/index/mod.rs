@@ -36,6 +36,8 @@ mod service;
 pub mod statistics;
 pub mod stats;
 
-pub use service::IndexService;
+pub use service::{
+    CONTENT_STATE_INDEXED, CONTENT_STATE_METADATA_ONLY, CONTENT_STATE_UNAVAILABLE, IndexService,
+};
 pub use statistics::IndexStatistics;
 pub use stats::IndexingStats;

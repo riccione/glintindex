@@ -7,7 +7,9 @@ use walkdir::WalkDir;
 
 use crate::config::{ExtensionSelection, IgnoreMatcher};
 use crate::error::Result;
-use crate::index::IndexService;
+use crate::index::{
+    CONTENT_STATE_INDEXED, CONTENT_STATE_METADATA_ONLY, CONTENT_STATE_UNAVAILABLE, IndexService,
+};
 use crate::model::Document;
 use crate::parser::ParserRegistry;
 use crate::parser::trait_impl::DocumentParser;
@@ -52,6 +54,7 @@ pub struct FilesystemScanner<'a> {
     commit_interval: usize,
     max_file_size_bytes: u64,
     parser_timeout_secs: u64,
+    extract_image_metadata: bool,
 }
 
 impl<'a> FilesystemScanner<'a> {
@@ -66,6 +69,7 @@ impl<'a> FilesystemScanner<'a> {
             commit_interval: 0,
             max_file_size_bytes: 50 * 1024 * 1024,
             parser_timeout_secs: 10,
+            extract_image_metadata: false,
         }
     }
 
@@ -80,6 +84,7 @@ impl<'a> FilesystemScanner<'a> {
             commit_interval: 0,
             max_file_size_bytes: 50 * 1024 * 1024,
             parser_timeout_secs: 10,
+            extract_image_metadata: false,
         }
     }
 
@@ -108,6 +113,12 @@ impl<'a> FilesystemScanner<'a> {
     pub fn with_extensions(mut self, extensions: &[String]) -> Self {
         self.extensions =
             ExtensionSelection::from_normalized(crate::config::sanitize_extensions(extensions));
+        self
+    }
+
+    /// Enables or disables extraction of safe EXIF fields from images.
+    pub fn with_image_metadata(mut self, enabled: bool) -> Self {
+        self.extract_image_metadata = enabled;
         self
     }
 
@@ -191,16 +202,10 @@ impl<'a> FilesystemScanner<'a> {
             stats.inc_files_discovered();
             self.reporter.on_file_discovered(path);
 
-            if !self.extensions.matches(path) {
-                stats.inc_files_skipped();
-                self.reporter.on_file_skipped(path);
-                continue;
-            }
-
-            // Record presence before parse/read failures so allowed files
-            // that exist are never treated as deleted. Excluded extensions
-            // are intentionally omitted so reconciliation prunes stale
-            // entries after the enabled-format list shrinks.
+            // Every non-ignored file is recorded, even when only its
+            // filename/path will be indexed. Record presence before
+            // parse/read failures so existing files are not treated as
+            // deleted.
             seen_paths.insert(path.to_string_lossy().into_owned());
 
             // Check metadata to determine if file needs processing
@@ -215,21 +220,23 @@ impl<'a> FilesystemScanner<'a> {
                 .map(|d| d.as_secs() as i64)
                 .unwrap_or(0);
 
-            // Query metadata repository to check if file has changed
+            let wants_content = self.wants_content(path);
+
+            // Query metadata repository to check if file has changed or
+            // its content-policy state no longer matches the current config.
             let is_new_file = if let Some(repo) = self.index_service.metadata() {
                 if let Ok(guard) = repo.lock() {
                     match guard.get(&path_str) {
                         Ok(Some(existing)) => {
-                            // Metadata exists — check if file has changed
+                            let stored_requests_content = existing.parser_version != 0;
                             if existing.size == current_size
                                 && existing.modified == current_modified
+                                && stored_requests_content == wants_content
                             {
-                                // File unchanged — skip processing
                                 stats.inc_files_unchanged();
                                 self.reporter.on_file_skipped(path);
                                 continue;
                             }
-                            // File changed — will be re-indexed
                             false
                         }
                         Ok(None) => true, // No metadata — new file
@@ -244,7 +251,17 @@ impl<'a> FilesystemScanner<'a> {
 
             match self.process_file(path) {
                 Ok(doc) => {
-                    if let Err(err) = self.index_service.update_document(&doc) {
+                    let content_state = if !wants_content {
+                        CONTENT_STATE_METADATA_ONLY
+                    } else if doc.is_metadata_only {
+                        CONTENT_STATE_UNAVAILABLE
+                    } else {
+                        CONTENT_STATE_INDEXED
+                    };
+                    if let Err(err) = self
+                        .index_service
+                        .update_document_with_content_state(&doc, content_state)
+                    {
                         let file_size = doc.size;
                         let extension = doc
                             .path
@@ -402,85 +419,130 @@ impl<'a> FilesystemScanner<'a> {
         removed
     }
 
-    fn process_file(&self, path: &Path) -> Result<Document> {
-        // Read file metadata first for size check
-        let metadata = std::fs::metadata(path)?;
-        let file_size = metadata.len();
-        let modified = metadata.modified().unwrap_or(UNIX_EPOCH);
+    fn wants_content(&self, path: &Path) -> bool {
+        wants_content(path, &self.extensions, self.extract_image_metadata)
+    }
 
-        // File size guard — skip text extraction for oversized files
-        if file_size > self.max_file_size_bytes {
+    fn process_file(&self, path: &Path) -> Result<Document> {
+        extract_document(
+            path,
+            &self.parser_registry,
+            &self.extensions,
+            self.extract_image_metadata,
+            self.max_file_size_bytes,
+        )
+    }
+}
+
+/// Returns whether content extraction should be attempted for a path.
+pub(crate) fn wants_content(
+    path: &Path,
+    extensions: &ExtensionSelection,
+    extract_image_metadata: bool,
+) -> bool {
+    extensions.matches(path)
+        || (extract_image_metadata && crate::image_metadata::is_supported_path(path))
+}
+
+/// Extracts searchable content for a path according to the current policy.
+///
+/// Files that are not selected for content extraction are returned as
+/// metadata-only documents without reading their bytes.
+pub(crate) fn extract_document(
+    path: &Path,
+    parser_registry: &ParserRegistry,
+    extensions: &ExtensionSelection,
+    extract_image_metadata: bool,
+    max_file_size_bytes: u64,
+) -> Result<Document> {
+    let metadata = std::fs::metadata(path)?;
+    let file_size = metadata.len();
+    let modified = metadata.modified().unwrap_or(UNIX_EPOCH);
+
+    let is_image_metadata =
+        extract_image_metadata && crate::image_metadata::is_supported_path(path);
+    if !extensions.matches(path) && !is_image_metadata {
+        return Ok(Document::metadata_only(
+            path.to_path_buf(),
+            file_size,
+            modified,
+        ));
+    }
+
+    if file_size > max_file_size_bytes {
+        tracing::debug!(
+            target: "glintindex::scanner",
+            path = %path.display(),
+            size = file_size,
+            max = max_file_size_bytes,
+            "file exceeds size limit, indexing metadata only"
+        );
+        return Ok(Document::metadata_only(
+            path.to_path_buf(),
+            file_size,
+            modified,
+        ));
+    }
+
+    let bytes = std::fs::read(path)?;
+
+    if is_image_metadata {
+        let extracted = catch_unwind(AssertUnwindSafe(|| {
+            crate::image_metadata::extract_text(&bytes, path)
+        }));
+        return Ok(match extracted {
+            Ok(Some(text)) => Document::new(path.to_path_buf(), file_size, modified, text),
+            _ => Document::metadata_only(path.to_path_buf(), file_size, modified),
+        });
+    }
+
+    let is_binary_format = parser_registry.parser_for(path).supported_extensions()
+        != crate::parser::PlainTextParser::new().supported_extensions();
+    if !is_binary_format && parser::is_likely_binary(&bytes) {
+        return Ok(Document::metadata_only(
+            path.to_path_buf(),
+            file_size,
+            modified,
+        ));
+    }
+
+    let parser = parser_registry.parser_for(path);
+    let parser_name = parser_type_name(path);
+    let result = catch_unwind(AssertUnwindSafe(|| parser.parse(&bytes, path)));
+
+    match result {
+        Ok(Ok(parse_result)) => Ok(Document::new(
+            path.to_path_buf(),
+            file_size,
+            modified,
+            parse_result.content,
+        )),
+        Ok(Err(err)) => {
             tracing::debug!(
                 target: "glintindex::scanner",
+                parser = %parser_name,
                 path = %path.display(),
-                size = file_size,
-                max = self.max_file_size_bytes,
-                "file exceeds size limit, indexing metadata only"
+                error = %err,
+                "parser error, indexing metadata only"
             );
-            return Ok(Document::metadata_only(
+            Ok(Document::metadata_only(
                 path.to_path_buf(),
                 file_size,
                 modified,
-            ));
+            ))
         }
-
-        // Read file content
-        let bytes = std::fs::read(path)?;
-
-        // Skip binary files for plain text parsing
-        let is_binary_format = self.parser_registry.parser_for(path).supported_extensions()
-            != crate::parser::PlainTextParser::new().supported_extensions();
-
-        if !is_binary_format && parser::is_likely_binary(&bytes) {
-            return Ok(Document::metadata_only(
+        Err(_panic) => {
+            tracing::warn!(
+                target: "glintindex::scanner",
+                parser = %parser_name,
+                path = %path.display(),
+                "parser panicked, indexing metadata only"
+            );
+            Ok(Document::metadata_only(
                 path.to_path_buf(),
                 file_size,
                 modified,
-            ));
-        }
-
-        let parser = self.parser_registry.parser_for(path);
-        let parser_name = parser_type_name(path);
-
-        // Parse with panic guard — panics are caught and treated as metadata-only.
-        // Note: true infinite loops cannot be interrupted from the same thread.
-        // The timeout_secs config is reserved for future thread-based enforcement.
-        let result = catch_unwind(AssertUnwindSafe(|| parser.parse(&bytes, path)));
-
-        match result {
-            Ok(Ok(parse_result)) => Ok(Document::new(
-                path.to_path_buf(),
-                file_size,
-                modified,
-                parse_result.content,
-            )),
-            Ok(Err(err)) => {
-                tracing::debug!(
-                    target: "glintindex::scanner",
-                    parser = %parser_name,
-                    path = %path.display(),
-                    error = %err,
-                    "parser error, indexing metadata only"
-                );
-                Ok(Document::metadata_only(
-                    path.to_path_buf(),
-                    file_size,
-                    modified,
-                ))
-            }
-            Err(_panic) => {
-                tracing::warn!(
-                    target: "glintindex::scanner",
-                    parser = %parser_name,
-                    path = %path.display(),
-                    "parser panicked, indexing metadata only"
-                );
-                Ok(Document::metadata_only(
-                    path.to_path_buf(),
-                    file_size,
-                    modified,
-                ))
-            }
+            ))
         }
     }
 }
@@ -582,16 +644,17 @@ mod tests {
     }
 
     #[test]
-    fn skip_unsupported_extensions() {
+    fn unselected_types_are_indexed_by_filename() {
         let (tmp, root) = setup_test_dir();
         fs::write(root.join("image.png"), [0x89, 0x50, 0x4E, 0x47]).unwrap();
         fs::write(root.join("readme.txt"), "hello").unwrap();
 
         let service = create_index_service(&tmp);
-        let scanner = FilesystemScanner::new(&service);
-        let stats = scanner.scan_directory(&root).unwrap();
-        assert_eq!(stats.files_indexed, 1);
-        assert_eq!(stats.files_skipped, 1);
+        let stats = FilesystemScanner::new(&service)
+            .scan_directory(&root)
+            .unwrap();
+        assert_eq!(stats.files_indexed, 2);
+        assert_eq!(stats.files_skipped, 0);
     }
 
     #[test]
@@ -606,12 +669,12 @@ mod tests {
         let scanner = FilesystemScanner::new(&service).with_extensions(&extensions);
         let stats = scanner.scan_directory(&root).unwrap();
 
-        assert_eq!(stats.files_indexed, 2);
-        assert_eq!(stats.files_skipped, 1);
+        assert_eq!(stats.files_indexed, 3);
+        assert_eq!(stats.files_discovered, 3);
     }
 
     #[test]
-    fn rescan_prunes_files_with_removed_extensions() {
+    fn removing_content_format_downgrades_to_metadata_only() {
         let (tmp, root) = setup_test_dir();
         fs::write(root.join("keep.txt"), "keep").unwrap();
         fs::write(root.join("drop.rs"), "fn drop_me() {}").unwrap();
@@ -624,20 +687,187 @@ mod tests {
 
         let scanner = FilesystemScanner::new(&service).with_extensions(&["txt".to_string()]);
         let second = scanner.scan_directory(&root).unwrap();
-        assert_eq!(second.files_skipped, 1);
-        assert_eq!(second.files_removed, 1);
+        assert_eq!(second.files_reindexed, 1);
+        assert_eq!(second.files_removed, 0);
+
+        use crate::traits::SearchEngine;
+        let content = service.search(&crate::SearchQuery::new("drop_me")).unwrap();
+        assert!(content.is_empty(), "removed format content must disappear");
+        let by_name = service.search(&crate::SearchQuery::new("drop")).unwrap();
+        assert_eq!(by_name.total, 1, "filename search must remain");
     }
 
     #[test]
-    fn empty_extension_selection_indexes_nothing() {
+    fn empty_extension_selection_indexes_by_filename_only() {
         let (tmp, root) = setup_test_dir();
         fs::write(root.join("file.txt"), "content").unwrap();
 
         let service = create_index_service(&tmp);
-        let scanner = FilesystemScanner::new(&service).with_extensions(&[]);
-        let stats = scanner.scan_directory(&root).unwrap();
-        assert_eq!(stats.files_indexed, 0);
-        assert_eq!(stats.files_skipped, 1);
+        let stats = FilesystemScanner::new(&service)
+            .with_extensions(&[])
+            .scan_directory(&root)
+            .unwrap();
+        assert_eq!(stats.files_indexed, 1);
+        assert_eq!(stats.files_skipped, 0);
+
+        use crate::traits::SearchEngine;
+        assert!(
+            service
+                .search(&crate::SearchQuery::new("content"))
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            service
+                .search(&crate::SearchQuery::new("file"))
+                .unwrap()
+                .total,
+            1
+        );
+    }
+
+    #[test]
+    fn all_files_are_searchable_by_name_without_reading_unselected_content() {
+        let (tmp, root) = setup_test_dir();
+        fs::write(root.join("photo.jpg"), b"not really an image").unwrap();
+        fs::write(root.join("passport.exe"), b"MZ binary payload").unwrap();
+        fs::write(root.join("MakeFile"), "unique_private_text").unwrap();
+
+        let service = create_index_service(&tmp);
+        let stats = FilesystemScanner::new(&service)
+            .scan_directory(&root)
+            .unwrap();
+        assert_eq!(stats.files_indexed, 3);
+
+        use crate::traits::SearchEngine;
+        assert_eq!(
+            service
+                .search(&crate::SearchQuery::new("passport"))
+                .unwrap()
+                .total,
+            1
+        );
+        assert_eq!(
+            service
+                .search(&crate::SearchQuery::new("photo"))
+                .unwrap()
+                .total,
+            1
+        );
+        assert!(
+            service
+                .search(&crate::SearchQuery::new("unique_private_text"))
+                .unwrap()
+                .is_empty(),
+            "unselected file contents must not be indexed"
+        );
+    }
+
+    #[test]
+    fn enabling_content_format_reindexes_unchanged_file() {
+        let (tmp, root) = setup_test_dir();
+        fs::write(root.join("code.rs"), "fn hidden_function_name() {}").unwrap();
+        let service = create_index_service(&tmp);
+        let txt = vec!["txt".to_string()];
+        let initial = FilesystemScanner::new(&service)
+            .with_extensions(&txt)
+            .scan_directory(&root)
+            .unwrap();
+        assert_eq!(initial.files_indexed, 1);
+
+        use crate::traits::SearchEngine;
+        assert!(
+            service
+                .search(&crate::SearchQuery::new("hidden_function_name"))
+                .unwrap()
+                .is_empty()
+        );
+
+        let both = vec!["txt".to_string(), "rs".to_string()];
+        let second = FilesystemScanner::new(&service)
+            .with_extensions(&both)
+            .scan_directory(&root)
+            .unwrap();
+        assert_eq!(second.files_reindexed, 1);
+        assert_eq!(
+            service
+                .search(&crate::SearchQuery::new("hidden_function_name"))
+                .unwrap()
+                .total,
+            1
+        );
+    }
+
+    #[cfg(feature = "image-metadata")]
+    #[test]
+    fn image_metadata_is_opt_in_safe_and_reversible() {
+        let (tmp, root) = setup_test_dir();
+        fs::write(
+            root.join("photo.jpg"),
+            include_bytes!("../../tests/fixtures/sample_exif.jpg"),
+        )
+        .unwrap();
+        let service = create_index_service(&tmp);
+        let initial = FilesystemScanner::new(&service)
+            .scan_directory(&root)
+            .unwrap();
+        assert_eq!(initial.files_indexed, 1);
+
+        use crate::traits::SearchEngine;
+        assert!(
+            service
+                .search(&crate::SearchQuery::new("fox"))
+                .unwrap()
+                .is_empty(),
+            "EXIF is disabled by default"
+        );
+        assert_eq!(
+            service
+                .search(&crate::SearchQuery::new("photo"))
+                .unwrap()
+                .total,
+            1
+        );
+
+        let enabled = FilesystemScanner::new(&service)
+            .with_image_metadata(true)
+            .scan_directory(&root)
+            .unwrap();
+        assert_eq!(enabled.files_reindexed, 1);
+        assert_eq!(
+            service
+                .search(&crate::SearchQuery::new("fox"))
+                .unwrap()
+                .total,
+            1
+        );
+        for private in ["Private", "Secret", "52"] {
+            assert!(
+                service
+                    .search(&crate::SearchQuery::new(private))
+                    .unwrap()
+                    .is_empty(),
+                "privacy-sensitive EXIF value '{private}' must not be indexed"
+            );
+        }
+
+        let disabled = FilesystemScanner::new(&service)
+            .scan_directory(&root)
+            .unwrap();
+        assert_eq!(disabled.files_reindexed, 1);
+        assert!(
+            service
+                .search(&crate::SearchQuery::new("fox"))
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            service
+                .search(&crate::SearchQuery::new("photo"))
+                .unwrap()
+                .total,
+            1
+        );
     }
 
     #[cfg(feature = "parser-doc")]
@@ -810,7 +1040,7 @@ mod tests {
         let stats = scanner.scan_directory(&root).unwrap();
 
         assert_eq!(stats.files_discovered, 3);
-        assert_eq!(stats.files_indexed, 2);
+        assert_eq!(stats.files_indexed, 3);
         assert!(stats.directories_scanned >= 1);
     }
 
@@ -1333,8 +1563,8 @@ mod tests {
         let service = create_index_service(&tmp);
         let scanner = FilesystemScanner::new(&service);
         let stats1 = scanner.scan_directory(&root).unwrap();
-        assert_eq!(stats1.files_indexed, 1);
-        assert_eq!(stats1.files_skipped, 1);
+        assert_eq!(stats1.files_indexed, 2);
+        assert_eq!(stats1.files_skipped, 0);
 
         // Rescan — the skipped image.png still exists, nothing is removed
         let stats2 = scanner.scan_directory(&root).unwrap();

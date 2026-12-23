@@ -38,12 +38,20 @@ pub fn execute(config_path: &str) -> Result<()> {
         }
     }
 
-    println!("\nIndexed formats:");
+    println!("\nContent formats:");
     if config.indexed_extensions.is_empty() {
         println!("  (none)");
     } else {
         println!("  {}", config.indexed_extensions.join(", "));
     }
+    println!(
+        "\nImage metadata (EXIF): {}",
+        if config.indexing.extract_image_metadata {
+            "enabled"
+        } else {
+            "disabled"
+        }
+    );
 
     Ok(())
 }
