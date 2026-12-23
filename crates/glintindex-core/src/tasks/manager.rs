@@ -23,6 +23,8 @@ use super::progress::Progress;
 ///
 /// Protected by `Arc<Mutex<...>>` for safe concurrent access.
 struct SharedState {
+    /// The type of the current job.
+    job_type: JobType,
     /// The current job's state.
     state: JobState,
     /// The current job's progress.
@@ -194,7 +196,7 @@ impl TaskManager {
 
         Some(JobStatus::new(
             JobId::new(0),
-            JobType::IndexAll,
+            shared.job_type.clone(),
             shared.state.clone(),
             Some(shared.progress.clone()),
         ))
@@ -245,6 +247,19 @@ impl TaskManager {
         self.start_job(JobType::RebuildIndex, config)
     }
 
+    /// Starts a "Clear Index" job on a background thread.
+    ///
+    /// Returns the job ID immediately. Clearing shares the serialized
+    /// background-job slot with indexing and rebuilding so the UI never
+    /// blocks waiting for the index lock.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a job is already running.
+    pub fn start_clear(&self, config: &AppConfig) -> Result<JobId> {
+        self.start_job(JobType::ClearIndex, config)
+    }
+
     /// Internal method to start a job of the given type.
     fn start_job(&self, job_type: JobType, config: &AppConfig) -> Result<JobId> {
         // Check if a job is already running
@@ -272,6 +287,7 @@ impl TaskManager {
                 .lock()
                 .map_err(|e| GlintIndexError::Other(format!("lock poisoned: {e}")))?;
             *guard = Some(SharedState {
+                job_type: job_type.clone(),
                 state: JobState::Running,
                 progress: Progress::new(&status_message),
             });
@@ -310,6 +326,7 @@ impl TaskManager {
                     extract_image_metadata,
                     &internal_shared,
                 ),
+                JobType::ClearIndex => Self::run_clear(&index_service),
             };
 
             // Update final state
@@ -401,6 +418,17 @@ impl TaskManager {
         let stats = scanner.scan_directories(enabled_folders)?;
 
         Ok(stats)
+    }
+
+    /// Clears all documents on the background thread.
+    fn run_clear(index_service: &Arc<Mutex<IndexService>>) -> Result<ScannerStatistics> {
+        let service = index_service
+            .lock()
+            .map_err(|e| GlintIndexError::Other(format!("index service lock poisoned: {e}")))?;
+        service.rebuild()?;
+        service.commit()?;
+        service.reload_reader()?;
+        Ok(ScannerStatistics::new())
     }
 }
 
@@ -499,6 +527,51 @@ mod tests {
 
         let status = manager.job_status().unwrap();
         assert!(status.is_completed() || status.is_failed());
+    }
+
+    #[test]
+    fn start_clear_clears_documents_on_background_job() {
+        use crate::model::Document;
+        use crate::traits::DocumentIndexer;
+
+        let (tmp, index_service, config) = setup();
+        {
+            let service = index_service.lock().unwrap();
+            service
+                .add_document(&Document::new(
+                    tmp.path().join("scan/hello.txt"),
+                    11,
+                    std::time::SystemTime::now(),
+                    "hello world".to_string(),
+                ))
+                .unwrap();
+            service.commit().unwrap();
+            service.reload_reader().unwrap();
+            assert_eq!(service.statistics().unwrap().indexed_documents, 1);
+        }
+
+        let manager = TaskManager::new(index_service.clone());
+        manager.start_clear(&config).unwrap();
+        while manager.is_running() {
+            thread::sleep(std::time::Duration::from_millis(10));
+        }
+
+        let status = manager.job_status().unwrap();
+        assert_eq!(status.job_type, JobType::ClearIndex);
+        assert!(
+            status.is_completed(),
+            "clear job should complete: {:?}",
+            status.state
+        );
+        assert_eq!(
+            index_service
+                .lock()
+                .unwrap()
+                .statistics()
+                .unwrap()
+                .indexed_documents,
+            0
+        );
     }
 
     #[test]
