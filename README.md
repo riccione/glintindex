@@ -71,6 +71,7 @@ The `glintindex-core` crate includes optional parser features, all enabled by de
 | `parser-pptx` | PPTX parsing | `zip`, `quick-xml` |
 | `parser-rtf` | RTF parsing | `rtf-parser` |
 | `parser-odt` | ODT parsing | `zip`, `quick-xml` |
+| `image-metadata` | Optional EXIF extraction | `kamadak-exif` |
 
 To build without document parsers, disable default features:
 
@@ -194,24 +195,29 @@ glintindex-cli folders disable ~/Documents
 
 ### Manage file formats
 
-Indexing is restricted to configured file extensions. Built-in parser formats are enabled by default; custom extensions are read as plain text. Changes apply on the next indexing run, and files with removed extensions are pruned during that scan.
+Every non-ignored file is searchable by filename and path. Configured content formats control which files also have their contents extracted. Built-in parser formats are enabled by default; custom extensions are read as plain text. Changes apply on the next indexing run.
 
 ```bash
-# Show enabled and available built-in formats
+# Show content formats and available built-in parsers
 glintindex-cli formats list
 
-# Enable additional extensions
+# Enable content extraction for additional extensions
 glintindex-cli formats add tex vue
 
-# Disable formats
+# Stop extracting contents (filenames remain searchable)
 glintindex-cli formats remove pdf docx
 
-# Replace the enabled formats with an exact list
+# Replace content formats with an exact list
 glintindex-cli formats set txt md rs
 
 # Restore built-in defaults
 glintindex-cli formats reset
+
+# Enable optional EXIF extraction for images (disabled by default)
+glintindex-cli formats image-metadata on
 ```
+
+Optional image metadata extraction reads safe descriptive EXIF fields such as dimensions, camera make/model, capture date, description, and software. GPS coordinates and personal identifiers are never extracted.
 
 ### Search
 
@@ -282,6 +288,8 @@ glintindex
 ### Features
 
 - **Live search**: Results update as you type (queries of 4+ characters)
+- **All-file discovery**: Every non-ignored file is searchable by filename/path; configured content formats additionally extract searchable contents
+- **Optional image metadata**: Extract safe descriptive EXIF fields from images when enabled (disabled by default)
 - **File preview**: Preview with line numbers and highlighted search matches; search results show only the matching lines plus a configurable number of context lines above and below
 - **File actions**: Open files, reveal in file manager, copy file path
 - **Settings**: Configure theme (light/dark/system), font size, indexed folders, ignored folders, and file formats to index
@@ -296,7 +304,7 @@ Access settings via the Settings button in the toolbar:
 - **Indexed Folders**: Add, remove, enable, or disable indexed folders
 - **Ignored Patterns**: Exclude files or directories by exact name or wildcard (`.*` for hidden names, `*.tmp`, `.*/` for hidden directories only)
 - **Appearance**: Theme selection, font size (8-32pt)
-- **File Formats**: Enable or disable built-in formats, add custom text extensions, reset defaults, and trigger re-indexing
+- **File Formats**: Choose which extensions have contents extracted, add custom text extensions, enable optional EXIF image metadata, reset defaults, and trigger re-indexing
 - **Index**: Toggle startup indexing, trigger index/rebuild/clear actions, and view indexed document/folder counts, total index size, index location, and last indexing run details
 
 ## Configuration
@@ -319,8 +327,8 @@ indexed_folders = [
 # A trailing "/" restricts the pattern to directories.
 ignored_folders = [".git", ".svn", ".hg", "node_modules", "__pycache__", ".DS_Store"]
 
-# File extensions to index (without a leading dot). Missing in older configs,
-# which fall back to all built-in parser extensions.
+# File extensions whose contents are extracted (without a leading dot).
+# Every non-ignored file remains searchable by filename/path.
 indexed_extensions = ["txt", "md", "rs", "pdf", "docx"]
 
 index_directory = "/home/user/.local/share/glintindex/index"
@@ -341,6 +349,7 @@ max_retention_days = 7  # Auto-delete logs older than N days
 [indexing]
 max_file_size_mb = 50     # Skip text extraction for files larger than N MB
 parser_timeout_secs = 10  # Max time to parse a single document (seconds)
+extract_image_metadata = false  # Optional safe EXIF extraction; disabled by default
 
 [pagination]
 default_page_size = 20   # Default results per page
