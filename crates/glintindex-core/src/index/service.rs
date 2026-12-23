@@ -574,13 +574,26 @@ impl DocumentIndexer for IndexService {
                 .map_err(|e| GlintIndexError::Index(format!("failed to clear index: {e}")))?;
             (*self.writer.get()).commit()?;
         }
-        self.reader.reload()?;
 
-        // Clear metadata database
+        // Reload first so the reader drops references to the deleted
+        // segments; otherwise Tantivy's commit-time GC cannot unlink their
+        // files and they remain as dead disk usage.
+        self.reader.reload()?;
+        let collection = unsafe { (*self.writer.get()).garbage_collect_files().wait() }
+            .map_err(|e| GlintIndexError::Index(format!("failed to reclaim index files: {e}")))?;
+        if !collection.failed_to_delete_files.is_empty() {
+            tracing::warn!(
+                target: "glintindex::index",
+                count = collection.failed_to_delete_files.len(),
+                "some obsolete index segment files could not be deleted"
+            );
+        }
+
+        // Clear and compact metadata database
         if let Some(ref repo) = self.metadata
             && let Ok(guard) = repo.lock()
         {
-            let _ = guard.clear();
+            guard.clear()?;
         }
 
         Ok(())
@@ -795,6 +808,55 @@ mod tests {
         service.commit().unwrap();
 
         assert_eq!(service.statistics().unwrap().indexed_documents, 0);
+    }
+
+    #[test]
+    fn rebuild_reclaims_obsolete_segment_files_and_shrinks_size() {
+        let (service, tmp) = temp_index_service();
+        for i in 0..300 {
+            let content = format!(
+                "document-{i} {}",
+                "unique searchable contentPayload ".repeat(80)
+            );
+            let doc = sample_document(&format!("file_{i}.txt"), &content);
+            service
+                .update_document_with_content_state(&doc, CONTENT_STATE_INDEXED)
+                .unwrap();
+        }
+        service.flush_metadata_buffer().unwrap();
+        service.commit().unwrap();
+        service.reload_reader().unwrap();
+
+        let is_segment_file = |path: &std::path::Path| {
+            matches!(
+                path.extension().and_then(|ext| ext.to_str()),
+                Some("store" | "term" | "idx" | "pos" | "fast" | "fieldnorm" | "del")
+            )
+        };
+        let segment_files = || {
+            std::fs::read_dir(tmp.path())
+                .unwrap()
+                .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+                .filter(|path| is_segment_file(path))
+                .collect::<Vec<_>>()
+        };
+
+        assert!(!segment_files().is_empty());
+        let before = service.statistics().unwrap().index_size_bytes;
+
+        service.rebuild().unwrap();
+
+        assert!(
+            segment_files().is_empty(),
+            "obsolete segment files remain after clear: {:?}",
+            segment_files()
+        );
+        assert_eq!(service.statistics().unwrap().indexed_documents, 0);
+        let after = service.statistics().unwrap().index_size_bytes;
+        assert!(
+            after < before,
+            "index size did not shrink: before={before}, after={after}"
+        );
     }
 
     #[test]
