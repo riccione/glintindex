@@ -206,7 +206,6 @@ fn general_page(app: &mut GlintApp, ui: &mut egui::Ui) {
 
 fn appearance_page(app: &mut GlintApp, ui: &mut egui::Ui) {
     page_header(ui, "Appearance");
-    let palette = Palette::of(ui);
 
     ui.label(RichText::new("Theme").strong());
     let current = app.service.config().theme;
@@ -228,15 +227,13 @@ fn appearance_page(app: &mut GlintApp, ui: &mut egui::Ui) {
     ui.label(RichText::new("Font Size").strong());
     let current = app.service.config().clamped_font_size() as i32;
     let mut size = app.font_size_draft.unwrap_or(current);
-    let slider = ui
-        .scope(|ui| {
-            ui.visuals_mut().selection.bg_fill = palette.accent;
-            ui.add(
-                egui::Slider::new(&mut size, FONT_SIZE_MIN..=FONT_SIZE_MAX)
-                    .text("Application font size (8–32)"),
-            )
-        })
-        .inner;
+    let slider = crate::theme::slider_scope(ui, |ui| {
+        ui.add(
+            egui::Slider::new(&mut size, FONT_SIZE_MIN..=FONT_SIZE_MAX)
+                .text("Application font size (8–32)")
+                .trailing_fill(true),
+        )
+    });
     if slider.changed() {
         // Stage only: the slider and value box show the draft live,
         // but the font is applied on release / Enter / click-outside.

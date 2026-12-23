@@ -7,7 +7,7 @@ use eframe::egui::{self, Color32, FontFamily, TextStyle};
 use glintindex_core::Theme;
 
 use crate::app::{GlintApp, SettingsPage, View};
-use crate::theme::{Palette, apply_theme, visuals};
+use crate::theme::{Palette, apply_theme, configure_slider_style, visuals};
 
 use super::{run_ui, setup_test_app, test_context};
 
@@ -80,6 +80,10 @@ fn test_theme_palettes_match_design_tokens() {
         Palette::DARK.destructive,
         Color32::from_rgb(0xE5, 0x6B, 0x6F)
     );
+    assert_eq!(
+        Palette::DARK.slider_track,
+        Color32::from_rgb(0x34, 0x3A, 0x42)
+    );
 
     assert_eq!(Palette::LIGHT.app_bg, Color32::from_rgb(0xF4, 0xF5, 0xF7));
     assert_eq!(Palette::LIGHT.panel_bg, Color32::from_rgb(0xFF, 0xFF, 0xFF));
@@ -110,6 +114,10 @@ fn test_theme_palettes_match_design_tokens() {
         Palette::LIGHT.destructive,
         Color32::from_rgb(0xC9, 0x3B, 0x42)
     );
+    assert_eq!(
+        Palette::LIGHT.slider_track,
+        Color32::from_rgb(0xCB, 0xD2, 0xD9)
+    );
 }
 
 #[test]
@@ -126,6 +134,51 @@ fn test_visuals_map_semantic_roles_for_both_themes() {
         assert_eq!(v.widgets.noninteractive.bg_stroke.color, palette.border);
         assert_eq!(v.widgets.active.bg_stroke.color, palette.accent);
     }
+}
+
+#[test]
+fn test_slider_style_uses_theme_tokens_for_both_modes() {
+    for palette in [Palette::DARK, Palette::LIGHT] {
+        let mut style = egui::Style::default();
+        configure_slider_style(&mut style, palette);
+
+        assert_eq!(style.drag_value_text_style, TextStyle::Body);
+        assert_eq!(style.visuals.selection.bg_fill, palette.accent);
+        assert_eq!(style.visuals.selection.stroke.color, palette.panel_bg);
+        assert_eq!(style.visuals.widgets.inactive.bg_fill, palette.slider_track);
+        assert_eq!(style.visuals.widgets.hovered.bg_fill, palette.panel_bg);
+        assert_eq!(style.visuals.widgets.active.bg_fill, palette.panel_bg);
+        for widgets in [
+            style.visuals.widgets.inactive,
+            style.visuals.widgets.hovered,
+            style.visuals.widgets.active,
+        ] {
+            assert_eq!(widgets.fg_stroke.color, palette.text_primary);
+            assert_eq!(widgets.fg_stroke.width, 1.5);
+        }
+    }
+}
+
+#[test]
+fn test_font_size_readout_digits_have_tabular_advance_widths() {
+    let ctx = test_context();
+    apply_theme(&ctx, Theme::Light, 14);
+    let font = ctx
+        .style_of(egui::Theme::Light)
+        .text_styles
+        .get(&TextStyle::Body)
+        .cloned()
+        .expect("body font configured");
+    ctx.fonts_mut(|fonts| {
+        let mut width = |text: &str| {
+            fonts
+                .layout_no_wrap(text.to_owned(), font.clone(), Color32::WHITE)
+                .size()
+                .x
+        };
+        assert_eq!(width("11"), width("22"));
+        assert_eq!(width("1234"), width("5678"));
+    });
 }
 
 #[test]

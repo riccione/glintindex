@@ -37,6 +37,8 @@ pub struct Palette {
     pub accent_soft: Color32,
     /// Error text and destructive hover states.
     pub destructive: Color32,
+    /// Slider track.
+    pub slider_track: Color32,
 }
 
 impl Palette {
@@ -53,6 +55,7 @@ impl Palette {
         accent: Color32::from_rgb(0x4C, 0x9F, 0xFE),
         accent_soft: Color32::from_rgba_unmultiplied_const(76, 159, 254, 36),
         destructive: Color32::from_rgb(0xE5, 0x6B, 0x6F),
+        slider_track: Color32::from_rgb(0x34, 0x3A, 0x42),
     };
 
     /// Light-mode semantic tokens.
@@ -68,6 +71,7 @@ impl Palette {
         accent: Color32::from_rgb(0x1D, 0x6F, 0xD6),
         accent_soft: Color32::from_rgba_unmultiplied_const(29, 111, 214, 26),
         destructive: Color32::from_rgb(0xC9, 0x3B, 0x42),
+        slider_track: Color32::from_rgb(0xCB, 0xD2, 0xD9),
     };
 
     /// Returns the palette for an explicit dark/light flag.
@@ -144,6 +148,41 @@ pub fn visuals(palette: &Palette, dark_mode: bool) -> egui::Visuals {
     widgets.open.fg_stroke.color = palette.text_primary;
 
     visuals
+}
+
+/// Applies semantic colors and readable numerics to a slider's scoped
+/// egui style.
+///
+/// egui paints a slider rail from `widgets.inactive.bg_fill`, its active
+/// portion from `selection.bg_fill`, and its handle from the active
+/// interaction state. The handle keeps a crisp primary-text border in
+/// every state. The numeric readout uses body text so it matches the
+/// surrounding labels instead of shrinking to egui's button default.
+pub fn configure_slider_style(style: &mut egui::Style, palette: Palette) {
+    style.drag_value_text_style = TextStyle::Body;
+
+    let visuals = &mut style.visuals;
+    visuals.selection.bg_fill = palette.accent;
+    visuals.selection.stroke.color = palette.panel_bg;
+
+    let handle_stroke = Stroke::new(1.5, palette.text_primary);
+    visuals.widgets.inactive.bg_fill = palette.slider_track;
+    visuals.widgets.inactive.fg_stroke = handle_stroke;
+    visuals.widgets.hovered.bg_fill = palette.panel_bg;
+    visuals.widgets.hovered.fg_stroke = handle_stroke;
+    visuals.widgets.active.bg_fill = palette.panel_bg;
+    visuals.widgets.active.fg_stroke = handle_stroke;
+}
+
+/// Draws `add_contents` with the semantic slider style applied only to
+/// that scope.
+pub fn slider_scope<R>(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let palette = Palette::of(ui);
+    ui.scope(|ui| {
+        configure_slider_style(ui.style_mut(), palette);
+        add_contents(ui)
+    })
+    .inner
 }
 
 /// Resolves `Theme::System` against the OS preference of the context.
