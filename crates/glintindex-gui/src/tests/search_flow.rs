@@ -99,7 +99,8 @@ fn test_stale_preview_response_is_dropped() {
         };
         let mut model = crate::preview_model::PreviewModel::default();
         model.lines.push(marker);
-        tx.send((stale_id, model)).unwrap();
+        tx.send((stale_id, crate::preview_job::PreviewData::Text(model)))
+            .unwrap();
     }
     app.drain_preview_channel();
 
@@ -107,6 +108,37 @@ fn test_stale_preview_response_is_dropped() {
         app.preview_model.is_none(),
         "superseded response must not apply"
     );
+    assert!(!app.preview_loading);
+}
+
+#[test]
+fn test_stale_image_preview_response_is_dropped() {
+    let (mut app, _tmp) = setup_test_app();
+    push_results(&mut app, 1);
+    app.select_result(0);
+    let stale_id = app.preview_request_id;
+    app.invalidate_preview();
+
+    let image = glintindex_core::ImagePreview {
+        width: 1,
+        height: 1,
+        original_width: 1,
+        original_height: 1,
+        rgba: std::sync::Arc::from([255, 0, 0, 255]),
+        format: "PNG".to_string(),
+        file_size: 4,
+        downscaled: false,
+    };
+    if let Some(tx) = app.preview_tx.clone() {
+        tx.send((
+            stale_id,
+            crate::preview_job::PreviewData::Image(std::sync::Arc::new(image)),
+        ))
+        .unwrap();
+    }
+    app.drain_preview_channel();
+
+    assert!(app.preview_image.is_none(), "stale image must not apply");
     assert!(!app.preview_loading);
 }
 

@@ -12,7 +12,7 @@ use glintindex_core::{Encoding, HighlightedMatch, PreviewLine as CoreLine, Previ
 
 use crate::preview_model::{LineStyle, build_preview_model};
 use crate::theme::Palette;
-use crate::ui::preview::{PLACEHOLDER_TEXT, to_layout_job};
+use crate::ui::preview::{PLACEHOLDER_TEXT, fit_image_size, to_layout_job};
 
 use super::{run_ui, setup_test_app, wait_for_preview};
 
@@ -241,6 +241,79 @@ fn test_preview_layout_is_reused_across_frames() {
 
     app.invalidate_preview();
     assert!(app.preview_layout.is_none());
+}
+
+#[test]
+fn test_metadata_only_image_loads_image_preview() {
+    let (mut app, _tmp) = setup_test_app();
+    let image_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../glintindex-core/tests/fixtures/sample_exif.jpg");
+    let file_size = std::fs::metadata(&image_path)
+        .expect("fixture exists")
+        .len();
+    let doc = glintindex_core::Document::metadata_only(
+        image_path,
+        file_size,
+        std::time::SystemTime::now(),
+    );
+    app.results
+        .push(glintindex_core::SearchResult::new(doc, 1.0, "snip".into()));
+    app.view = crate::app::View::Main;
+
+    app.select_result(0);
+    assert!(app.preview_loading, "image decode runs on the worker");
+    wait_for_preview(&mut app);
+
+    let image = app.preview_image.as_ref().expect("decoded image applied");
+    assert_eq!((image.width, image.height), (640, 480));
+    assert!(app.preview_model.is_none());
+
+    run_ui(&mut app, 2);
+    assert!(app.preview_texture.is_some(), "image uploaded to a texture");
+
+    app.clear_results();
+    assert!(app.preview_image.is_none());
+    assert!(app.preview_texture.is_none());
+}
+
+#[test]
+fn test_corrupt_image_shows_text_fallback() {
+    let (mut app, tmp) = setup_test_app();
+    let path = tmp.path().join("broken.png");
+    std::fs::write(&path, b"not an image").unwrap();
+    let doc = glintindex_core::Document::metadata_only(path, 12, std::time::SystemTime::now());
+    app.results
+        .push(glintindex_core::SearchResult::new(doc, 1.0, "snip".into()));
+
+    app.select_result(0);
+    wait_for_preview(&mut app);
+
+    assert!(app.preview_image.is_none());
+    let model = app.preview_model.as_ref().expect("fallback model");
+    assert!(
+        model
+            .lines
+            .iter()
+            .any(|line| line.text.contains("Image preview unavailable"))
+    );
+}
+
+#[test]
+fn test_fit_image_size_preserves_aspect_and_avoids_upscaling() {
+    let wide = fit_image_size(1000, 500, eframe::egui::vec2(300.0, 300.0));
+    assert!((wide.x - 300.0).abs() < 0.01);
+    assert!((wide.y - 150.0).abs() < 0.01);
+
+    let tall = fit_image_size(500, 1000, eframe::egui::vec2(300.0, 300.0));
+    assert!((tall.x - 150.0).abs() < 0.01);
+    assert!((tall.y - 300.0).abs() < 0.01);
+
+    let small = fit_image_size(100, 50, eframe::egui::vec2(300.0, 300.0));
+    assert_eq!(small, eframe::egui::vec2(100.0, 50.0));
+    assert_eq!(
+        fit_image_size(0, 10, eframe::egui::vec2(100.0, 100.0)),
+        eframe::egui::vec2(0.0, 0.0)
+    );
 }
 
 #[test]

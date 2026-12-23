@@ -10,7 +10,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use eframe::egui::{
-    self,
+    self, RichText, TextStyle,
     text::{LayoutJob, TextFormat},
 };
 
@@ -101,6 +101,11 @@ pub fn show(app: &mut GlintApp, ui: &mut egui::Ui) {
 
         ui.separator();
 
+        if let Some(image) = app.preview_image.clone() {
+            show_image_preview(app, ui, &image, palette);
+            return;
+        }
+
         let font_size = app.service.config().clamped_font_size();
         egui::ScrollArea::vertical()
             .id_salt("preview_scroll")
@@ -139,6 +144,80 @@ pub fn show(app: &mut GlintApp, ui: &mut egui::Ui) {
                 }
             });
     });
+}
+
+/// Draws the decoded image and its quiet metadata caption in the
+/// available preview area.
+fn show_image_preview(
+    app: &mut GlintApp,
+    ui: &mut egui::Ui,
+    image: &glintindex_core::ImagePreview,
+    palette: Palette,
+) {
+    if app.preview_texture.is_none() {
+        let color_image = egui::ColorImage::from_rgba_unmultiplied(
+            [image.width as usize, image.height as usize],
+            &image.rgba,
+        );
+        app.preview_texture = Some(ui.ctx().load_texture(
+            "preview-image",
+            color_image,
+            egui::TextureOptions::LINEAR,
+        ));
+    }
+    let Some(texture) = app.preview_texture.as_ref() else {
+        return;
+    };
+
+    let mut caption = format!(
+        "{} · {} × {} · {}",
+        image.format,
+        image.width,
+        image.height,
+        glintindex_core::format_byte_size(image.file_size),
+    );
+    if image.downscaled {
+        caption.push_str(&format!(
+            " · scaled from {} × {}",
+            image.original_width, image.original_height
+        ));
+    }
+
+    let caption_height = ui.text_style_height(&TextStyle::Small);
+    let available = egui::vec2(
+        (ui.available_width() - 16.0).max(1.0),
+        (ui.available_height() - caption_height - 24.0).max(1.0),
+    );
+    let image_size = fit_image_size(image.width, image.height, available);
+
+    ui.vertical_centered(|ui| {
+        ui.add_space(12.0);
+        let response = ui.add(
+            egui::Image::new((texture.id(), image_size))
+                .corner_radius(2.0)
+                .bg_fill(palette.input_bg),
+        );
+        ui.painter().rect_stroke(
+            response.rect,
+            egui::CornerRadius::same(2),
+            egui::Stroke::new(1.0, palette.border),
+            egui::StrokeKind::Inside,
+        );
+        ui.add_space(8.0);
+        ui.label(RichText::new(caption).small().color(palette.text_secondary));
+    });
+}
+
+/// Fits an image into `available` while preserving aspect ratio and
+/// avoiding upscaling beyond its intrinsic logical size.
+pub(crate) fn fit_image_size(width: u32, height: u32, available: egui::Vec2) -> egui::Vec2 {
+    if width == 0 || height == 0 || available.x <= 0.0 || available.y <= 0.0 {
+        return egui::Vec2::ZERO;
+    }
+    let width = width as f32;
+    let height = height as f32;
+    let scale = (available.x / width).min(available.y / height).min(1.0);
+    egui::vec2(width * scale, height * scale)
 }
 
 /// Converts a [`PreviewModel`] into a single `LayoutJob`.
