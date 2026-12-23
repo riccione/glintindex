@@ -163,6 +163,19 @@ fn test_settings_appearance_click_persists_theme() {
 }
 
 #[test]
+fn test_image_metadata_toggle_persists_through_service() {
+    let (mut app, _tmp) = setup_test_app();
+    assert!(!app.service.extract_image_metadata());
+    app.service.set_extract_image_metadata(true).unwrap();
+    assert!(app.service.extract_image_metadata());
+
+    app.view = crate::app::View::Settings;
+    app.settings_page = crate::app::SettingsPage::FileFormats;
+    run_ui(&mut app, 2);
+    assert!(app.service.extract_image_metadata());
+}
+
+#[test]
 fn test_file_formats_page_renders_custom_and_builtin_formats() {
     let (mut app, _tmp) = setup_test_app();
     app.view = crate::app::View::Settings;
