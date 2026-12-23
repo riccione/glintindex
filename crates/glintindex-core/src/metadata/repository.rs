@@ -207,6 +207,11 @@ impl Repository {
         self.conn
             .execute("DELETE FROM files", [])
             .map_err(|e| GlintIndexError::Metadata(format!("clear failed: {e}")))?;
+        // Reclaim freed SQLite pages and truncate the WAL so the index size
+        // reported after clearing reflects the physical footprint.
+        self.conn
+            .execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")
+            .map_err(|e| GlintIndexError::Metadata(format!("metadata compaction failed: {e}")))?;
         Ok(())
     }
 }
@@ -332,6 +337,36 @@ mod tests {
 
         repo.clear().unwrap();
         assert_eq!(repo.count().unwrap(), 0);
+    }
+
+    #[test]
+    fn clear_compacts_database_file() {
+        let tmp = TempDir::new().unwrap();
+        let db_path = tmp.path().join("metadata.db");
+        let repo = Repository::initialize(&db_path).unwrap();
+        for i in 0..2_000 {
+            repo.upsert(&sample_metadata(&format!(
+                "/home/user/documents/folder/file_{i:05}.txt"
+            )))
+            .unwrap();
+        }
+        repo.conn
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+            .unwrap();
+        let before = std::fs::metadata(&db_path).unwrap().len();
+        assert!(before > 4096, "expected populated database, got {before}");
+
+        repo.clear().unwrap();
+
+        let after = std::fs::metadata(&db_path).unwrap().len();
+        assert!(
+            after < before,
+            "database did not shrink: {before} -> {after}"
+        );
+        let wal_path = tmp.path().join("metadata.db-wal");
+        if wal_path.exists() {
+            assert_eq!(std::fs::metadata(wal_path).unwrap().len(), 0);
+        }
     }
 
     #[test]
