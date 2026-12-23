@@ -22,7 +22,8 @@ pub(crate) const FONT_SIZE_MAX: i32 = 32;
 /// Draws the settings view.
 pub fn show(app: &mut GlintApp, ui: &mut egui::Ui) {
     let p = Palette::for_ui(ui);
-    egui::Panel::top("settings_header")
+    let header = egui::Panel::top("settings_header")
+        .show_separator_line(false)
         .frame(
             egui::Frame::new()
                 .fill(p.surface)
@@ -41,15 +42,23 @@ pub fn show(app: &mut GlintApp, ui: &mut egui::Ui) {
                 });
             });
         });
+    let header_rect = header.response.rect;
+    ui.painter().line_segment(
+        [
+            egui::pos2(header_rect.left(), header_rect.bottom() - 0.5),
+            egui::pos2(header_rect.right(), header_rect.bottom() - 0.5),
+        ],
+        egui::Stroke::new(metrics::BORDER_WIDTH, p.border),
+    );
 
-    egui::Panel::left("settings_nav")
+    let nav = egui::Panel::left("settings_nav")
+        .show_separator_line(false)
         .resizable(false)
         .exact_size(nav_panel_width(ui))
         .frame(
             egui::Frame::new()
                 .fill(p.surface)
-                .stroke(egui::Stroke::new(1.0, p.border))
-                .inner_margin(egui::Margin::same(6)),
+                .inner_margin(egui::Margin::symmetric(0, 8)),
         )
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
@@ -67,35 +76,49 @@ pub fn show(app: &mut GlintApp, ui: &mut egui::Ui) {
                 }
             }
         });
+    let nav_rect = nav.response.rect;
+    ui.painter().line_segment(
+        [
+            egui::pos2(nav_rect.right() - 0.5, nav_rect.top()),
+            egui::pos2(nav_rect.right() - 0.5, nav_rect.bottom()),
+        ],
+        egui::Stroke::new(metrics::BORDER_WIDTH, p.border),
+    );
 
-    egui::CentralPanel::default().show(ui, |ui| {
-        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            app.discard_font_size();
-            app.leave_settings();
-            return;
-        }
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                let width = ui.available_width().min(760.0);
-                ui.allocate_ui_with_layout(
-                    egui::vec2(width, 0.0),
-                    Layout::top_down(Align::LEFT),
-                    |ui| {
-                        ui.set_max_width(width);
-                        match app.settings_page {
-                            SettingsPage::General => general_page(app, ui),
-                            SettingsPage::Appearance => appearance_page(app, ui),
-                            SettingsPage::IndexedFolders => indexed_folders_page(app, ui),
-                            SettingsPage::IgnoredFolders => ignored_folders_page(app, ui),
-                            SettingsPage::FileFormats => file_formats_page(app, ui),
-                            SettingsPage::Index => index_page(app, ui),
-                            SettingsPage::About => about_page(ui),
-                        }
-                    },
-                );
-            });
-    });
+    egui::CentralPanel::default()
+        .frame(
+            egui::Frame::new()
+                .fill(p.app_bg)
+                .inner_margin(egui::Margin::symmetric(24, 0)),
+        )
+        .show(ui, |ui| {
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                app.discard_font_size();
+                app.leave_settings();
+                return;
+            }
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    let width = ui.available_width().min(760.0);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(width, 0.0),
+                        Layout::top_down(Align::LEFT),
+                        |ui| {
+                            ui.set_max_width(width);
+                            match app.settings_page {
+                                SettingsPage::General => general_page(app, ui),
+                                SettingsPage::Appearance => appearance_page(app, ui),
+                                SettingsPage::IndexedFolders => indexed_folders_page(app, ui),
+                                SettingsPage::IgnoredFolders => ignored_folders_page(app, ui),
+                                SettingsPage::FileFormats => file_formats_page(app, ui),
+                                SettingsPage::Index => index_page(app, ui),
+                                SettingsPage::About => about_page(ui),
+                            }
+                        },
+                    );
+                });
+        });
 }
 
 fn page_header(ui: &mut egui::Ui, title: &str, subtitle: &str) {
@@ -107,11 +130,19 @@ fn page_header(ui: &mut egui::Ui, title: &str, subtitle: &str) {
 
 fn card_show(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     let width = ui.available_width();
-    components::card(ui).show(ui, |ui| {
-        ui.set_min_width((width - 34.0).max(160.0));
+    let p = Palette::for_ui(ui);
+    let section = components::card(ui).show(ui, |ui| {
+        ui.set_min_width((width - 32.0).max(160.0));
         add(ui);
     });
-    ui.add_space(10.0);
+    let rect = section.response.rect;
+    ui.painter().line_segment(
+        [
+            egui::pos2(rect.left(), rect.bottom() - 0.5),
+            egui::pos2(rect.right(), rect.bottom() - 0.5),
+        ],
+        egui::Stroke::new(metrics::BORDER_WIDTH, p.border),
+    );
 }
 
 fn nav_panel_width(ui: &egui::Ui) -> f32 {
@@ -178,7 +209,7 @@ fn card_error(ui: &mut egui::Ui, error: &str) {
     egui::Frame::new()
         .fill(p.destructive_hover_bg)
         .stroke(egui::Stroke::new(1.0, p.destructive_border))
-        .corner_radius(egui::CornerRadius::same(metrics::RADIUS_SM))
+        .corner_radius(egui::CornerRadius::ZERO)
         .inner_margin(egui::Margin::same(8))
         .show(ui, |ui| {
             ui.colored_label(p.error, error);
@@ -419,7 +450,7 @@ fn ignored_folders_page(app: &mut GlintApp, ui: &mut egui::Ui) {
                 egui::Frame::new()
                     .fill(p.control_bg)
                     .stroke(egui::Stroke::new(1.0, p.border))
-                    .corner_radius(egui::CornerRadius::same(99))
+                    .corner_radius(egui::CornerRadius::same(metrics::RADIUS_SHARP))
                     .inner_margin(egui::Margin::symmetric(10, 4))
                     .show(ui, |ui| {
                         ui.horizontal_centered(|ui| {
