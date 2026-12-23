@@ -16,7 +16,8 @@ use eframe::egui::{
 
 use crate::app::GlintApp;
 use crate::preview_model::{LineStyle, PreviewModel};
-use crate::theme::MATCH_BACKGROUND;
+use crate::theme::Palette;
+use crate::ui::components::{self, ButtonKind};
 
 /// Placeholder shown when nothing is selected.
 pub const PLACEHOLDER_TEXT: &str = "Select a file to preview";
@@ -29,109 +30,146 @@ pub struct PreviewLayoutCache {
     font_size: u32,
     text_color: Color32,
     weak_text_color: Color32,
+    match_bg: Color32,
+    match_fg: Color32,
     pub job: Arc<LayoutJob>,
 }
 
 impl PreviewLayoutCache {
     fn new(model_version: u64, font_size: u32, visuals: &egui::Visuals, job: LayoutJob) -> Self {
+        let palette = Palette::for_visuals(visuals);
         Self {
             model_version,
             font_size,
             text_color: visuals.text_color(),
             weak_text_color: visuals.weak_text_color(),
+            match_bg: palette.match_bg,
+            match_fg: palette.match_fg,
             job: Arc::new(job),
         }
     }
 
     fn matches(&self, model_version: u64, font_size: u32, visuals: &egui::Visuals) -> bool {
+        let palette = Palette::for_visuals(visuals);
         self.model_version == model_version
             && self.font_size == font_size
             && self.text_color == visuals.text_color()
             && self.weak_text_color == visuals.weak_text_color()
+            && self.match_bg == palette.match_bg
+            && self.match_fg == palette.match_fg
     }
 }
 
-/// Draws the preview panel (action bar + scrollable preview).
+/// Draws the preview panel (action toolbar + structured preview surface).
 pub fn show(app: &mut GlintApp, ui: &mut egui::Ui) {
     egui::CentralPanel::default().show(ui, |ui| {
+        let p = Palette::for_ui(ui);
         let selected_path = app.selected_path.clone();
         let file_exists = selected_path.as_ref().is_some_and(|p| p.exists());
 
-        ui.horizontal(|ui| {
-            let open = ui.add_enabled(file_exists, egui::Button::new("Open"));
-            if open.clicked()
-                && let Some(path) = &selected_path
-                && let Err(e) = crate::file_actions::open_file(path)
-            {
-                tracing::warn!(
-                    target: "glintindex::gui",
-                    path = %path.display(),
-                    error = %e,
-                    "open file failed"
-                );
-            }
-
-            let reveal = ui.add_enabled(selected_path.is_some(), egui::Button::new("Open Folder"));
-            if reveal.clicked()
-                && let Some(path) = &selected_path
-                && let Err(e) = crate::file_actions::reveal_in_file_manager(path)
-            {
-                tracing::warn!(
-                    target: "glintindex::gui",
-                    path = %path.display(),
-                    error = %e,
-                    "reveal in file manager failed"
-                );
-            }
-
-            let copy = ui.add_enabled(selected_path.is_some(), egui::Button::new("Copy Path"));
-            if copy.clicked()
-                && let Some(path) = &selected_path
-            {
-                ui.ctx().copy_text(path.display().to_string());
-            }
-        });
-
-        ui.separator();
-
-        let font_size = app.service.config().clamped_font_size();
-        egui::ScrollArea::vertical()
-            .id_salt("preview_scroll")
-            .auto_shrink([false, false])
-            .show(ui, |ui| match &app.preview_model {
-                Some(_) => {
-                    let visuals = ui.visuals();
-                    let cache_valid = app.preview_layout.as_ref().is_some_and(|cache| {
-                        cache.matches(app.preview_model_version, font_size, visuals)
-                    });
-                    if !cache_valid {
-                        let model = app.preview_model.as_ref().expect("matched Some above");
-                        let job = to_layout_job(model, font_size as f32, visuals.clone());
-                        app.preview_layout = Some(PreviewLayoutCache::new(
-                            app.preview_model_version,
-                            font_size,
-                            visuals,
-                            job,
-                        ));
-                    }
-                    let job = Arc::clone(
-                        &app.preview_layout
-                            .as_ref()
-                            .expect("layout cache populated above")
-                            .job,
-                    );
-                    ui.add(egui::Label::new(job).selectable(true));
+        let width = ui.available_width();
+        components::card(ui).show(ui, |ui| {
+            ui.set_min_width((width - 34.0).max(120.0));
+            ui.horizontal_centered(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if components::styled_button(ui, "↗  Open", ButtonKind::Secondary, file_exists)
+                    .on_disabled_hover_text(if selected_path.is_some() {
+                        "The selected path no longer exists"
+                    } else {
+                        "Select a file first"
+                    })
+                    .clicked()
+                    && let Some(path) = &selected_path
+                    && let Err(e) = crate::file_actions::open_file(path)
+                {
+                    tracing::warn!(target: "glintindex::gui", path = %path.display(), error = %e, "open file failed");
                 }
-                None => {
-                    ui.centered_and_justified(|ui| {
-                        if app.preview_loading {
-                            ui.weak(LOADING_TEXT);
-                        } else {
-                            ui.weak(PLACEHOLDER_TEXT);
-                        }
+
+                if components::styled_button(
+                    ui,
+                    "▸  Open Folder",
+                    ButtonKind::Secondary,
+                    selected_path.is_some(),
+                )
+                .on_disabled_hover_text("Select a file first")
+                .clicked()
+                    && let Some(path) = &selected_path
+                    && let Err(e) = crate::file_actions::reveal_in_file_manager(path)
+                {
+                    tracing::warn!(target: "glintindex::gui", path = %path.display(), error = %e, "reveal in file manager failed");
+                }
+
+                if components::styled_button(
+                    ui,
+                    "⧉  Copy Path",
+                    ButtonKind::Secondary,
+                    selected_path.is_some(),
+                )
+                .on_disabled_hover_text("Select a file first")
+                .clicked()
+                    && let Some(path) = &selected_path
+                {
+                    ui.ctx().copy_text(path.display().to_string());
+                }
+
+                if let Some(path) = &selected_path {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(path.display().to_string())
+                                    .small()
+                                    .monospace()
+                                    .color(p.text_muted),
+                            )
+                            .truncate(),
+                        );
                     });
                 }
             });
+        });
+
+        ui.add_space(8.0);
+        let available_height = ui.available_height().max(120.0);
+        components::recessed(ui).show(ui, |ui| {
+            ui.set_min_height(available_height - 28.0);
+            let font_size = app.service.config().clamped_font_size();
+            egui::ScrollArea::vertical()
+                .id_salt("preview_scroll")
+                .auto_shrink([false, false])
+                .show(ui, |ui| match &app.preview_model {
+                    Some(_) => {
+                        let visuals = ui.visuals();
+                        let cache_valid = app.preview_layout.as_ref().is_some_and(|cache| {
+                            cache.matches(app.preview_model_version, font_size, visuals)
+                        });
+                        if !cache_valid {
+                            let model = app.preview_model.as_ref().expect("matched Some above");
+                            let job = to_layout_job(model, font_size as f32, visuals.clone());
+                            app.preview_layout = Some(PreviewLayoutCache::new(
+                                app.preview_model_version,
+                                font_size,
+                                visuals,
+                                job,
+                            ));
+                        }
+                        let job = Arc::clone(
+                            &app.preview_layout
+                                .as_ref()
+                                .expect("layout cache populated above")
+                                .job,
+                        );
+                        ui.add(egui::Label::new(job).selectable(true));
+                    }
+                    None => {
+                        let (glyph, title, body) = if app.preview_loading {
+                            ("◌", LOADING_TEXT, "Preparing a focused context preview.")
+                        } else {
+                            ("▤", PLACEHOLDER_TEXT, "Choose a result to inspect its text, path, and search matches.")
+                        };
+                        components::empty_state(ui, glyph, title, body);
+                    }
+                });
+        });
     });
 }
 
@@ -142,21 +180,22 @@ pub fn show(app: &mut GlintApp, ui: &mut egui::Ui) {
 /// (byte offsets clamped to char boundaries).
 pub fn to_layout_job(model: &PreviewModel, font_size: f32, visuals: egui::Visuals) -> LayoutJob {
     let mono = FontId::monospace(font_size);
+    let palette = Palette::for_visuals(&visuals);
     let normal = TextFormat {
         font_id: mono.clone(),
-        color: visuals.text_color(),
+        color: palette.text_primary,
         ..Default::default()
     };
     let dim = TextFormat {
         font_id: mono.clone(),
-        color: visuals.weak_text_color(),
+        color: palette.text_muted,
         italics: true,
         ..Default::default()
     };
     let matched = TextFormat {
         font_id: mono.clone(),
-        color: visuals.text_color(),
-        background: MATCH_BACKGROUND,
+        color: palette.match_fg,
+        background: palette.match_bg,
         ..Default::default()
     };
 

@@ -11,7 +11,7 @@ use eframe::egui::text::LayoutSection;
 use glintindex_core::{Encoding, HighlightedMatch, PreviewLine as CoreLine, PreviewOutput};
 
 use crate::preview_model::{LineStyle, build_preview_model};
-use crate::theme::MATCH_BACKGROUND;
+use crate::theme::Palette;
 use crate::ui::preview::{PLACEHOLDER_TEXT, to_layout_job};
 
 use super::{run_ui, setup_test_app, wait_for_preview};
@@ -81,7 +81,7 @@ fn test_layout_job_match_ranges_get_highlight_background() {
     let highlighted: Vec<&str> = job
         .sections
         .iter()
-        .filter(|s| s.format.background == MATCH_BACKGROUND)
+        .filter(|s| s.format.background == Palette::light().match_bg)
         .map(|s| section_text(&job, s))
         .collect();
     assert_eq!(highlighted, vec!["world"]);
@@ -94,7 +94,10 @@ fn test_layout_job_dim_headers_use_weak_color() {
     let job = to_layout_job(&model, 14.0, visuals.clone());
 
     let first = &job.sections[0];
-    assert_eq!(first.format.color, visuals.weak_text_color());
+    assert_eq!(
+        first.format.color,
+        Palette::for_visuals(&visuals).text_muted
+    );
     assert!(first.format.italics);
 }
 
@@ -109,7 +112,10 @@ fn test_layout_job_gap_marker_dim() {
         .iter()
         .find(|s| section_text(&job, s).trim_end() == "…")
         .expect("gap section present");
-    assert_eq!(gap_section.format.color, visuals.weak_text_color());
+    assert_eq!(
+        gap_section.format.color,
+        Palette::for_visuals(&visuals).text_muted
+    );
 }
 
 #[test]
@@ -120,7 +126,7 @@ fn test_layout_job_multibyte_match_offsets() {
     let highlighted: Vec<&str> = job
         .sections
         .iter()
-        .filter(|s| s.format.background == MATCH_BACKGROUND)
+        .filter(|s| s.format.background == Palette::light().match_bg)
         .map(|s| section_text(&job, s))
         .collect();
     assert_eq!(highlighted, vec!["wörld"]);

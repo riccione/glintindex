@@ -7,7 +7,7 @@ use eframe::egui::{self, FontFamily, TextStyle};
 use glintindex_core::Theme;
 
 use crate::app::{GlintApp, SettingsPage, View};
-use crate::theme::apply_theme;
+use crate::theme::{Palette, apply_theme};
 
 use super::{run_ui, setup_test_app, test_context};
 
@@ -29,6 +29,26 @@ fn test_apply_theme_dark_sets_dark_visuals() {
         ctx.style_of(egui::Theme::Dark).visuals.dark_mode,
         "dark visuals applied"
     );
+}
+
+#[test]
+fn test_apply_theme_uses_semantic_surface_tokens_in_both_modes() {
+    let ctx = test_context();
+    apply_theme(&ctx, Theme::Light, 14);
+    let light = ctx.style_of(egui::Theme::Light).visuals.clone();
+    let lp = Palette::light();
+    assert_eq!(light.panel_fill, lp.app_bg);
+    assert_eq!(light.window_fill, lp.surface);
+    assert_eq!(light.extreme_bg_color, lp.input_well);
+
+    apply_theme(&ctx, Theme::Dark, 14);
+    let dark = ctx.style_of(egui::Theme::Dark).visuals.clone();
+    let dp = Palette::dark();
+    assert_eq!(dark.panel_fill, dp.app_bg);
+    assert_eq!(dark.window_fill, dp.surface);
+    assert_eq!(dark.extreme_bg_color, dp.input_well);
+    assert_eq!(dark.selection.bg_fill, dp.selection_bg);
+    assert_eq!(dark.widgets.inactive.bg_fill, dp.control_bg);
 }
 
 #[test]
