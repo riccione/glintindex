@@ -300,7 +300,7 @@ pub fn checkbox(ui: &mut egui::Ui, checked: &mut bool, text: &str) -> egui::Resp
 /// Adds a single-line text input whose placeholder uses the muted token
 /// while its normal value keeps the primary text color.
 pub fn text_input(ui: &mut egui::Ui, text: &mut String, hint: &str) -> egui::Response {
-    text_input_inner(ui, text, hint, None)
+    text_input_inner(ui, text, hint, None, false)
 }
 
 /// Like [`text_input`], with an explicit desired width.
@@ -310,7 +310,30 @@ pub fn text_input_with_width(
     hint: &str,
     width: f32,
 ) -> egui::Response {
-    text_input_inner(ui, text, hint, Some(width))
+    text_input_inner(ui, text, hint, Some(width), false)
+}
+
+/// Adds an outlined single-line text input with a crisp border, minimal
+/// radius, and semantic hover/focus styling.
+pub fn outlined_text_input(ui: &mut egui::Ui, text: &mut String, hint: &str) -> egui::Response {
+    text_input_inner(ui, text, hint, None, true)
+}
+
+/// Applies the outlined text-input frame style to a scoped style.
+pub fn configure_outlined_text_input_style(style: &mut egui::Style, palette: Palette) {
+    let radius = egui::CornerRadius::same(2);
+    let visuals = &mut style.visuals;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, palette.border);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, palette.accent);
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0, palette.accent);
+    for widget in [
+        &mut visuals.widgets.inactive,
+        &mut visuals.widgets.hovered,
+        &mut visuals.widgets.active,
+        &mut visuals.widgets.open,
+    ] {
+        widget.corner_radius = radius;
+    }
 }
 
 fn text_input_inner(
@@ -318,10 +341,14 @@ fn text_input_inner(
     text: &mut String,
     hint: &str,
     width: Option<f32>,
+    outlined: bool,
 ) -> egui::Response {
     let palette = Palette::of(ui);
     ui.scope(|ui| {
         ui.visuals_mut().weak_text_color = Some(palette.text_muted);
+        if outlined {
+            configure_outlined_text_input_style(ui.style_mut(), palette);
+        }
         let mut edit = egui::TextEdit::singleline(text).hint_text(hint);
         if let Some(width) = width {
             edit = edit.desired_width(width);

@@ -536,27 +536,42 @@ pub(crate) const INDEXED_ROW_ACTION_GAP: f32 = 8.0;
 pub(crate) const INDEXED_ROW_PATH_TRAILING_INSET: f32 = 2.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct IndexedRowMetrics {
+pub(crate) struct ListRowMetrics {
     pub(crate) left_width: f32,
     pub(crate) path_width: f32,
     pub(crate) label_width: f32,
 }
 
-/// Computes the horizontal regions of an indexed-folder row, keeping an
-/// explicit clearance between the path and the right-aligned actions.
-pub(crate) fn indexed_row_metrics(
+/// Computes the horizontal regions of a settings list row, keeping an
+/// explicit clearance between content and the right-aligned actions.
+pub(crate) fn list_row_metrics(
     row_width: f32,
     action_width: f32,
-    tag_width: f32,
-) -> IndexedRowMetrics {
+    leading_width: f32,
+    leading_gap: f32,
+) -> ListRowMetrics {
     let left_width = (row_width - action_width - INDEXED_ROW_PATH_ACTION_GAP).max(0.0);
-    let path_width = (left_width - tag_width - INDEXED_ROW_TAG_PATH_GAP).max(0.0);
+    let path_width = (left_width - leading_width - leading_gap).max(0.0);
     let label_width = (path_width - INDEXED_ROW_PATH_TRAILING_INSET).max(0.0);
-    IndexedRowMetrics {
+    ListRowMetrics {
         left_width,
         path_width,
         label_width,
     }
+}
+
+/// Computes the horizontal regions of an indexed-folder row.
+pub(crate) fn indexed_row_metrics(
+    row_width: f32,
+    action_width: f32,
+    tag_width: f32,
+) -> ListRowMetrics {
+    list_row_metrics(row_width, action_width, tag_width, INDEXED_ROW_TAG_PATH_GAP)
+}
+
+/// Computes the horizontal regions of an ignored-pattern row.
+pub(crate) fn ignored_row_metrics(row_width: f32, action_width: f32) -> ListRowMetrics {
+    list_row_metrics(row_width, action_width, 0.0, 0.0)
 }
 
 fn indexed_folders_page(app: &mut GlintApp, ui: &mut egui::Ui) {
@@ -788,6 +803,7 @@ fn status_tag(ui: &mut egui::Ui, enabled: bool, width: f32, height: f32, palette
 
 fn ignored_folders_page(app: &mut GlintApp, ui: &mut egui::Ui) {
     page_header(ui, "Ignored Patterns");
+    let palette = Palette::of(ui);
 
     ui.weak(
         "Exclude files or directories by name at any depth. Wildcards are supported: \
@@ -798,13 +814,19 @@ fn ignored_folders_page(app: &mut GlintApp, ui: &mut egui::Ui) {
 
     let mut submit = false;
     ui.horizontal(|ui| {
-        let response = crate::theme::text_input(
+        let response = crate::theme::outlined_text_input(
             ui,
             &mut app.ignored_pattern_draft,
             "Name or wildcard pattern, e.g. .*",
         );
         submit |= response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        submit |= ui.button("Add").clicked();
+        submit |= crate::theme::outlined_button(
+            ui,
+            "Add",
+            crate::theme::OutlinedButtonKind::Neutral,
+            None,
+        )
+        .clicked();
     });
     if submit {
         let input = app.ignored_pattern_draft.trim().to_string();
@@ -832,17 +854,86 @@ fn ignored_folders_page(app: &mut GlintApp, ui: &mut egui::Ui) {
         return;
     }
 
-    for name in names {
-        ui.horizontal(|ui| {
-            ui.label(&name);
-            if crate::theme::destructive_hover_small_button(ui, "Remove").clicked() {
-                match app.service.remove_ignored_folder(&name) {
-                    Ok(()) => app.ignored_pattern_error = None,
-                    Err(err) => app.ignored_pattern_error = Some(err.to_string()),
-                }
-            }
-        });
-    }
+    let remove_width = outlined_action_width(ui, "Remove", palette);
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+        for name in names {
+            let row_width = ui.available_width();
+            let metrics = ignored_row_metrics(row_width, remove_width);
+            let row_height = ui
+                .spacing()
+                .interact_size
+                .y
+                .max(ui.text_style_height(&TextStyle::Monospace))
+                + 12.0;
+
+            let row = ui.allocate_ui_with_layout(
+                egui::vec2(row_width, row_height),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(metrics.left_width, row_height),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            if metrics.path_width > 0.0 {
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(metrics.path_width, row_height),
+                                    Layout::left_to_right(Align::Center),
+                                    |ui| {
+                                        let clip_rect = ui.max_rect();
+                                        ui.set_clip_rect(clip_rect);
+                                        ui.add_sized(
+                                            [metrics.label_width, row_height],
+                                            egui::Label::new(
+                                                RichText::new(name.clone())
+                                                    .text_style(TextStyle::Monospace)
+                                                    .color(palette.text_primary),
+                                            )
+                                            .truncate()
+                                            .selectable(true),
+                                        )
+                                        .on_hover_text(name.clone());
+                                    },
+                                );
+                            }
+                        },
+                    );
+
+                    ui.add_space(INDEXED_ROW_PATH_ACTION_GAP);
+
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(remove_width, row_height),
+                        Layout::right_to_left(Align::Center),
+                        |ui| {
+                            if crate::theme::outlined_button(
+                                ui,
+                                "Remove",
+                                crate::theme::OutlinedButtonKind::Destructive,
+                                Some(remove_width),
+                            )
+                            .clicked()
+                            {
+                                match app.service.remove_ignored_folder(&name) {
+                                    Ok(()) => app.ignored_pattern_error = None,
+                                    Err(err) => app.ignored_pattern_error = Some(err.to_string()),
+                                }
+                            }
+                        },
+                    );
+                },
+            );
+
+            let rect = row.response.rect;
+            ui.painter().rect_filled(
+                egui::Rect::from_min_max(
+                    egui::pos2(rect.left(), rect.bottom() - 1.0),
+                    egui::pos2(rect.right(), rect.bottom()),
+                ),
+                0.0,
+                palette.border,
+            );
+        }
+    });
 
     ui.add_space(8.0);
     ui.weak("Changes are saved immediately and apply on the next index scan.");

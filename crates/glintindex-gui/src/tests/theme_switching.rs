@@ -9,7 +9,7 @@ use glintindex_core::Theme;
 use crate::app::{GlintApp, SettingsPage, View};
 use crate::theme::{
     OutlinedButtonKind, Palette, apply_theme, configure_outlined_button_style,
-    configure_slider_style, visuals,
+    configure_outlined_text_input_style, configure_slider_style, visuals,
 };
 use crate::ui::settings::{step_theme, use_theme_dropdown};
 
@@ -217,6 +217,26 @@ fn test_outlined_buttons_use_border_and_destructive_hover_tokens() {
             destructive.visuals.widgets.active.bg_stroke.color,
             palette.destructive
         );
+    }
+}
+
+#[test]
+fn test_outlined_input_uses_border_and_accent_focus_tokens() {
+    for palette in [Palette::DARK, Palette::LIGHT] {
+        let mut style = egui::Style::default();
+        configure_outlined_text_input_style(&mut style, palette);
+
+        assert_eq!(style.visuals.widgets.inactive.bg_stroke.width, 1.0);
+        assert_eq!(
+            style.visuals.widgets.inactive.bg_stroke.color,
+            palette.border
+        );
+        assert_eq!(
+            style.visuals.widgets.hovered.bg_stroke.color,
+            palette.accent
+        );
+        assert_eq!(style.visuals.widgets.active.bg_stroke.color, palette.accent);
+        assert_eq!(style.visuals.widgets.inactive.corner_radius.nw, 2);
     }
 }
 
