@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use clap::{Args, Subcommand};
+use clap::{Args, Subcommand, ValueEnum};
 use glintindex_core::app::ApplicationService;
 use glintindex_core::config::{ExtensionSelection, loader};
 
@@ -13,10 +13,10 @@ pub struct FormatsArgs {
 
 #[derive(Subcommand)]
 pub enum FormatsCommand {
-    /// List enabled and built-in file formats
+    /// List content formats and built-in parser support
     ///
-    /// Shows the extensions currently indexed and the formats supported
-    /// by the built-in parsers.
+    /// Shows extensions whose contents are parsed and the formats supported
+    /// by built-in parsers. Other files remain searchable by filename/path.
     ///
     /// # Example
     ///
@@ -37,10 +37,10 @@ pub enum FormatsCommand {
         extensions: Vec<String>,
     },
 
-    /// Disable one or more extension-based formats
+    /// Disable content extraction for one or more extensions
     ///
-    /// Files with removed extensions are pruned from the index during the
-    /// next indexing run. At least one enabled format must remain.
+    /// Files with removed extensions remain searchable by filename/path;
+    /// their extracted contents are removed on the next indexing run.
     ///
     /// # Example
     ///
@@ -68,6 +68,23 @@ pub enum FormatsCommand {
     ///
     ///   glintindex formats reset
     Reset,
+
+    /// Enable or disable safe image EXIF metadata extraction
+    ///
+    /// # Example
+    ///
+    ///   glintindex formats image-metadata on
+    ImageMetadata {
+        /// Whether to extract metadata
+        #[arg(value_enum)]
+        action: ToggleAction,
+    },
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+pub enum ToggleAction {
+    On,
+    Off,
 }
 
 pub fn execute(config_path: &str, command: FormatsCommand) -> Result<()> {
@@ -125,6 +142,9 @@ pub fn execute(config_path: &str, command: FormatsCommand) -> Result<()> {
                 .context("Failed to reset formats")?;
             Ok(())
         }),
+        FormatsCommand::ImageMetadata { action } => {
+            execute_image_metadata(path, matches!(action, ToggleAction::On))
+        }
     }
 }
 
@@ -134,7 +154,7 @@ fn execute_list(config_path: &Path) -> Result<()> {
     let enabled = service.indexed_extensions();
     let supported = service.supported_extensions();
 
-    println!("Indexed formats ({}):", enabled.len());
+    println!("Content formats ({}):", enabled.len());
     if enabled.is_empty() {
         println!("  (none)");
     } else {
@@ -172,11 +192,25 @@ fn execute_change(
         .context("Failed to initialize application service")?;
     apply(&mut service)?;
 
-    println!("Indexed formats updated:");
+    println!("Content formats updated:");
     println!("  {}", service.indexed_extensions().join(", "));
     println!(
-        "\nRun `glintindex index` to apply the change. Files with removed formats are pruned during that scan."
+        "\nRun `glintindex index` to apply the change. All files remain searchable by filename/path."
     );
+    Ok(())
+}
+
+fn execute_image_metadata(config_path: &Path, enabled: bool) -> Result<()> {
+    let mut service = ApplicationService::with_config_path(config_path)
+        .context("Failed to initialize application service")?;
+    service
+        .set_extract_image_metadata(enabled)
+        .context("Failed to update image metadata setting")?;
+    println!(
+        "Image metadata extraction: {}",
+        if enabled { "enabled" } else { "disabled" }
+    );
+    println!("\nRun `glintindex index` to refresh image metadata in existing files.");
     Ok(())
 }
 
@@ -252,6 +286,17 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn parses_image_metadata_toggle() {
+        let parsed = TestCli::try_parse_from(["test", "image-metadata", "on"]).unwrap();
+        assert!(matches!(
+            parsed.command,
+            FormatsCommand::ImageMetadata {
+                action: ToggleAction::On
+            }
+        ));
     }
 
     #[test]
