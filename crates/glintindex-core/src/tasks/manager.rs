@@ -286,6 +286,8 @@ impl TaskManager {
             .map(|f| f.path.clone())
             .collect();
         let commit_interval = config.commit_interval;
+        let indexed_extensions = config.indexed_extensions.clone();
+        let extract_image_metadata = config.indexing.extract_image_metadata;
         let internal_shared = self.current_job.clone();
 
         thread::spawn(move || {
@@ -295,6 +297,8 @@ impl TaskManager {
                     &ignored_folders,
                     &enabled_folders,
                     commit_interval,
+                    &indexed_extensions,
+                    extract_image_metadata,
                     &internal_shared,
                 ),
                 JobType::RebuildIndex => Self::run_rebuild(
@@ -302,6 +306,8 @@ impl TaskManager {
                     &ignored_folders,
                     &enabled_folders,
                     commit_interval,
+                    &indexed_extensions,
+                    extract_image_metadata,
                     &internal_shared,
                 ),
             };
@@ -336,6 +342,8 @@ impl TaskManager {
         ignored_folders: &[String],
         enabled_folders: &[PathBuf],
         commit_interval: usize,
+        indexed_extensions: &[String],
+        extract_image_metadata: bool,
         shared: &Arc<Mutex<Option<SharedState>>>,
     ) -> Result<ScannerStatistics> {
         let service = index_service
@@ -347,7 +355,9 @@ impl TaskManager {
         let scanner =
             crate::scanner::FilesystemScanner::with_custom_ignores(&service, ignored_folders)
                 .with_progress(&reporter)
-                .with_commit_interval(commit_interval);
+                .with_commit_interval(commit_interval)
+                .with_extensions(indexed_extensions)
+                .with_image_metadata(extract_image_metadata);
 
         reporter.on_operation_started("Scanning directories...");
 
@@ -365,6 +375,8 @@ impl TaskManager {
         ignored_folders: &[String],
         enabled_folders: &[PathBuf],
         commit_interval: usize,
+        indexed_extensions: &[String],
+        extract_image_metadata: bool,
         shared: &Arc<Mutex<Option<SharedState>>>,
     ) -> Result<ScannerStatistics> {
         let service = index_service
@@ -382,7 +394,9 @@ impl TaskManager {
         let scanner =
             crate::scanner::FilesystemScanner::with_custom_ignores(&service, ignored_folders)
                 .with_progress(&reporter)
-                .with_commit_interval(commit_interval);
+                .with_commit_interval(commit_interval)
+                .with_extensions(indexed_extensions)
+                .with_image_metadata(extract_image_metadata);
 
         let stats = scanner.scan_directories(enabled_folders)?;
 

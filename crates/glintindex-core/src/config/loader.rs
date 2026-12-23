@@ -146,8 +146,9 @@ ignored_folders = [
   ".DS_Store",
 ]
 
-# File extensions to index (without a leading dot).
-# Extensions without a built-in parser are read as plain text.
+# File extensions whose contents are extracted (without a leading dot).
+# Every other file stays searchable by filename/path. Extensions without a
+# built-in parser are read as plain text.
 indexed_extensions = {indexed_extensions}
 
 # Directory where the search index is stored.
@@ -205,6 +206,11 @@ max_file_size_mb = 50
 # If parsing exceeds this, the file is indexed metadata-only.
 # Default: 10
 parser_timeout_secs = 10
+
+# Extract safe descriptive EXIF metadata from images (dimensions, camera
+# make/model, capture date, description, software). GPS coordinates and
+# personal identifiers are never extracted. Disabled by default.
+extract_image_metadata = false
 
 [pagination]
 # Default number of search results returned per page

@@ -2,6 +2,7 @@ pub mod app;
 pub mod config;
 pub mod error;
 mod format;
+mod image_metadata;
 pub mod index;
 pub mod logging;
 pub mod metadata;
@@ -19,6 +20,7 @@ pub use config::{
 };
 pub use error::{GlintIndexError, Result};
 pub use format::format_byte_size;
+pub use image_metadata::is_available as image_metadata_available;
 pub use index::{IndexService, IndexStatistics};
 pub use model::{Document, IndexedFolder, SearchQuery, SearchResponse, SearchResult};
 pub use parser::{DocumentMetadata, DocumentParser, ParseResult, ParserRegistry, PlainTextParser};

@@ -220,6 +220,11 @@ pub struct IndexingSettings {
     /// If parsing exceeds this, the file is indexed metadata-only.
     #[serde(default = "default_parser_timeout_secs")]
     pub parser_timeout_secs: u64,
+    /// Whether to extract safe descriptive EXIF fields from images.
+    ///
+    /// Disabled by default; images are always searchable by filename/path.
+    #[serde(default)]
+    pub extract_image_metadata: bool,
 }
 
 impl Default for IndexingSettings {
@@ -227,6 +232,7 @@ impl Default for IndexingSettings {
         Self {
             max_file_size_mb: default_max_file_size_mb(),
             parser_timeout_secs: default_parser_timeout_secs(),
+            extract_image_metadata: false,
         }
     }
 }

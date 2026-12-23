@@ -180,7 +180,8 @@ impl ApplicationService {
                 .with_progress(reporter)
                 .with_commit_interval(self.config.commit_interval)
                 .with_max_file_size(self.config.indexing.max_file_size_mb * 1024 * 1024)
-                .with_parser_timeout(self.config.indexing.parser_timeout_secs);
+                .with_parser_timeout(self.config.indexing.parser_timeout_secs)
+                .with_image_metadata(self.config.indexing.extract_image_metadata);
         let stats = scanner.scan_directory(folder)?;
 
         tracing::debug!(
@@ -239,7 +240,8 @@ impl ApplicationService {
                 .with_progress(reporter)
                 .with_commit_interval(self.config.commit_interval)
                 .with_max_file_size(self.config.indexing.max_file_size_mb * 1024 * 1024)
-                .with_parser_timeout(self.config.indexing.parser_timeout_secs);
+                .with_parser_timeout(self.config.indexing.parser_timeout_secs)
+                .with_image_metadata(self.config.indexing.extract_image_metadata);
         let folders: Vec<PathBuf> = self
             .config
             .enabled_folders()
@@ -386,7 +388,9 @@ impl ApplicationService {
             self.index_service.clone(),
             &self.config.ignored_folders,
         )?
-        .with_extensions(&self.config.indexed_extensions);
+        .with_extensions(&self.config.indexed_extensions)
+        .with_image_metadata(self.config.indexing.extract_image_metadata)
+        .with_max_file_size(self.config.indexing.max_file_size_mb * 1024 * 1024);
 
         for folder in self.config.enabled_folders() {
             watcher.watch_dir(&folder.path)?;
@@ -670,6 +674,29 @@ impl ApplicationService {
     /// Returns the file extensions supported by the compiled parsers.
     pub fn supported_extensions(&self) -> Vec<String> {
         crate::config::builtin_extensions()
+    }
+
+    /// Returns whether safe image metadata extraction is enabled.
+    pub fn extract_image_metadata(&self) -> bool {
+        self.config.indexing.extract_image_metadata
+    }
+
+    /// Enables or disables safe image metadata extraction and persists it.
+    ///
+    /// The change applies on the next indexing run; an active watcher is
+    /// restarted with the new policy.
+    pub fn set_extract_image_metadata(&mut self, enabled: bool) -> Result<()> {
+        let previous = self.config.indexing.extract_image_metadata;
+        if previous == enabled {
+            return Ok(());
+        }
+        self.config.indexing.extract_image_metadata = enabled;
+        if let Err(err) = self.save_config() {
+            self.config.indexing.extract_image_metadata = previous;
+            return Err(err);
+        }
+        self.restart_watcher_if_running("image metadata setting change");
+        Ok(())
     }
 
     /// Replaces the enabled extension list and persists it.
@@ -1546,6 +1573,23 @@ mod tests {
     }
 
     #[test]
+    fn image_metadata_setting_persists() {
+        let tmp = TempDir::new().unwrap();
+        let config_path = tmp.path().join("config.toml");
+        let config = test_config(&tmp);
+        crate::config::loader::save(&config_path, &config).unwrap();
+
+        let mut service = ApplicationService::with_config_path(&config_path).unwrap();
+        assert!(!service.extract_image_metadata());
+        service.set_extract_image_metadata(true).unwrap();
+        assert!(service.extract_image_metadata());
+        drop(service);
+
+        let reloaded = ApplicationService::with_config_path(&config_path).unwrap();
+        assert!(reloaded.extract_image_metadata());
+    }
+
+    #[test]
     fn indexing_uses_configured_extensions() {
         let tmp = TempDir::new().unwrap();
         let docs = tmp.path().join("docs");
@@ -1560,8 +1604,11 @@ mod tests {
         };
         let service = ApplicationService::new(config).unwrap();
         let stats = service.index_all().unwrap();
-        assert_eq!(stats[0].files_indexed, 1);
-        assert_eq!(stats[0].files_skipped, 1);
+        assert_eq!(stats[0].files_indexed, 2);
+
+        // The unselected file is still searchable by filename.
+        let by_name = service.search(&crate::SearchQuery::new("skip")).unwrap();
+        assert_eq!(by_name.total, 1);
     }
 
     #[test]
