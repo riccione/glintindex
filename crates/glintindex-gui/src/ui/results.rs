@@ -1,53 +1,71 @@
-//! Results list panel.
-//!
-//! Left resizable panel listing search-result file names (the full
-//! path lives in the preview header). Row clicks select a result and
-//! load its preview; the panel width (pixels) feeds the persisted
-//! config setting.
+//! Results list panel with header, selection states, and empty guidance.
 
-use eframe::egui::{self, Label, Sense};
+use eframe::egui::{self, RichText};
 
 use crate::app::GlintApp;
+use crate::theme::{Palette, metrics};
+use crate::ui::components;
 
-/// Draws the results side panel.
 pub fn show(app: &mut GlintApp, ui: &mut egui::Ui) {
     let saved_width = app.service.config().main_split_width();
     let mut new_selection = None;
+    let p = Palette::for_ui(ui);
 
     let panel = egui::Panel::left("results_panel")
         .resizable(true)
         .default_size(saved_width as f32)
-        .size_range(egui::Rangef::new(120.0, 900.0));
+        .size_range(egui::Rangef::new(120.0, 900.0))
+        .frame(
+            egui::Frame::new()
+                .fill(p.surface)
+                .stroke(egui::Stroke::new(1.0, p.border))
+                .corner_radius(egui::CornerRadius::same(metrics::RADIUS_MD))
+                .inner_margin(egui::Margin::same(12)),
+        );
 
     let response = panel.show(ui, |ui| {
+        ui.set_min_width(156.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Results").strong().color(p.text_primary));
+            if !app.results.is_empty() {
+                components::badge(
+                    ui,
+                    &app.total_results.to_string(),
+                    components::BadgeKind::Neutral,
+                );
+            }
+        });
+        ui.add_space(6.0);
+        let (rect, _) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+        ui.painter().rect_filled(rect, 0.0, p.border);
+        ui.add_space(6.0);
+
+        if app.results.is_empty() {
+            let (title, body) = if app.query.trim().is_empty() {
+                (
+                    "Search your files",
+                    "Type at least 4 characters to search names and indexed contents.",
+                )
+            } else {
+                (
+                    "No matches",
+                    "Try a different term or broaden your enabled content formats.",
+                )
+            };
+            components::empty_state(ui, "⌕", title, body);
+            return;
+        }
+
         egui::ScrollArea::vertical()
             .id_salt("results_scroll")
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 3.0;
                 for (index, result) in app.results.iter().enumerate() {
                     let selected = app.selected_index == Some(index);
-                    // Full-row selection background, painted before the
-                    // label so the text draws on top. Response::highlight
-                    // only underlines Labels, which reads as "no change".
-                    if selected {
-                        let rect = egui::Rect::from_min_size(
-                            ui.cursor().min,
-                            egui::vec2(
-                                ui.available_width(),
-                                ui.text_style_height(&egui::TextStyle::Body),
-                            ),
-                        );
-                        ui.painter()
-                            .rect_filled(rect, 0.0, ui.visuals().selection.bg_fill);
-                    }
-                    // selectable(false): rows are list items, not text —
-                    // keeps egui's label text-selection from showing an
-                    // I-beam cursor over them (and lets drag scroll).
-                    let label = Label::new(result.document.filename())
-                        .truncate()
-                        .selectable(false);
-                    let response = ui.add(label.sense(Sense::click()));
-                    if response.clicked() {
+                    let row = components::list_row(ui, result.document.filename(), selected);
+                    if row.clicked() || row.changed() {
                         new_selection = Some(index);
                     }
                 }
@@ -57,17 +75,9 @@ pub fn show(app: &mut GlintApp, ui: &mut egui::Ui) {
     if let Some(index) = new_selection {
         app.select_result(index);
     }
-
     persist_sidebar_width(app, ui, response.response.rect.width());
 }
 
-/// Persists the panel width (pixels) when the user actually drags.
-///
-/// The first frame only records (width, viewport): startup must never
-/// rewrite the config. After that, a write happens only when the panel
-/// width changed while the viewport stayed the same — window resizes
-/// and startup viewport settling are denominator changes, not user
-/// drags, and used to corrupt the stored value.
 fn persist_sidebar_width(app: &mut GlintApp, ui: &egui::Ui, width: f32) {
     if width <= 0.0 {
         return;
