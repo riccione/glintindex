@@ -37,6 +37,8 @@ pub struct Palette {
     pub accent_soft: Color32,
     /// Error text and destructive hover states.
     pub destructive: Color32,
+    /// Destructive hover/focus surface tint.
+    pub destructive_soft: Color32,
     /// Slider track.
     pub slider_track: Color32,
 }
@@ -55,6 +57,7 @@ impl Palette {
         accent: Color32::from_rgb(0x4C, 0x9F, 0xFE),
         accent_soft: Color32::from_rgba_unmultiplied_const(76, 159, 254, 36),
         destructive: Color32::from_rgb(0xE5, 0x6B, 0x6F),
+        destructive_soft: Color32::from_rgba_unmultiplied_const(229, 107, 111, 36),
         slider_track: Color32::from_rgb(0x34, 0x3A, 0x42),
     };
 
@@ -71,6 +74,7 @@ impl Palette {
         accent: Color32::from_rgb(0x1D, 0x6F, 0xD6),
         accent_soft: Color32::from_rgba_unmultiplied_const(29, 111, 214, 26),
         destructive: Color32::from_rgb(0xC9, 0x3B, 0x42),
+        destructive_soft: Color32::from_rgba_unmultiplied_const(201, 59, 66, 26),
         slider_track: Color32::from_rgb(0xCB, 0xD2, 0xD9),
     };
 
@@ -327,12 +331,102 @@ fn text_input_inner(
     .inner
 }
 
-/// Draws a button whose foreground becomes the destructive token on hover.
-pub fn destructive_hover_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
+/// Visual intent for an outlined button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutlinedButtonKind {
+    Neutral,
+    Destructive,
+}
+
+/// Applies the semantic outlined-button style to a scoped egui style.
+pub fn configure_outlined_button_style(
+    style: &mut egui::Style,
+    palette: Palette,
+    kind: OutlinedButtonKind,
+) {
+    let (hover_fill, hover_border, hover_text) = match kind {
+        OutlinedButtonKind::Neutral => (palette.accent_soft, palette.accent, palette.text_primary),
+        OutlinedButtonKind::Destructive => (
+            palette.destructive_soft,
+            palette.destructive,
+            palette.destructive,
+        ),
+    };
+    let radius = egui::CornerRadius::same(2);
+
+    let visuals = &mut style.visuals;
+    for widget in [
+        &mut visuals.widgets.inactive,
+        &mut visuals.widgets.hovered,
+        &mut visuals.widgets.active,
+        &mut visuals.widgets.open,
+    ] {
+        widget.corner_radius = radius;
+    }
+
+    visuals.widgets.inactive.weak_bg_fill = palette.panel_bg;
+    visuals.widgets.inactive.bg_fill = palette.panel_bg;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, palette.border);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, palette.text_primary);
+
+    for widget in [&mut visuals.widgets.hovered, &mut visuals.widgets.active] {
+        widget.weak_bg_fill = hover_fill;
+        widget.bg_fill = hover_fill;
+        widget.bg_stroke = Stroke::new(1.0, hover_border);
+        widget.fg_stroke = Stroke::new(1.0, hover_text);
+    }
+
+    visuals.widgets.open.weak_bg_fill = palette.panel_bg;
+    visuals.widgets.open.bg_fill = palette.panel_bg;
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0, palette.border);
+    visuals.widgets.open.fg_stroke = Stroke::new(1.0, palette.text_primary);
+}
+
+/// Draws an outlined action button with a crisp border and semantic
+/// hover/focus styling. `min_width` keeps adjacent action columns aligned.
+pub fn outlined_button(
+    ui: &mut egui::Ui,
+    text: &str,
+    kind: OutlinedButtonKind,
+    min_width: Option<f32>,
+) -> egui::Response {
     let palette = Palette::of(ui);
     ui.scope(|ui| {
-        ui.visuals_mut().widgets.hovered.fg_stroke.color = palette.destructive;
-        ui.button(text)
+        configure_outlined_button_style(ui.style_mut(), palette, kind);
+        let mut button = egui::Button::new(text).corner_radius(egui::CornerRadius::same(2));
+        if let Some(min_width) = min_width {
+            button = button.min_size(egui::vec2(min_width, 0.0));
+        }
+        let response = ui.add(button);
+
+        let focus_state_id = response.id.with("focus_visible");
+        let mut focus_visible = ui
+            .data(|data| data.get_temp::<bool>(focus_state_id))
+            .unwrap_or(false);
+        if response.gained_focus() {
+            focus_visible = response
+                .focused_via()
+                .is_some_and(|direction| direction != egui::FocusDirection::None);
+        }
+        if response.lost_focus() || !response.has_focus() {
+            focus_visible = false;
+        }
+        ui.data_mut(|data| data.insert_temp(focus_state_id, focus_visible));
+
+        if response.has_focus() && focus_visible {
+            let ring_color = match kind {
+                OutlinedButtonKind::Neutral => palette.accent,
+                OutlinedButtonKind::Destructive => palette.destructive,
+            };
+            ui.painter().rect_stroke(
+                response.rect.expand(2.0),
+                egui::CornerRadius::same(2),
+                Stroke::new(2.0, ring_color),
+                egui::StrokeKind::Middle,
+            );
+        }
+
+        response
     })
     .inner
 }

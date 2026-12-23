@@ -163,6 +163,27 @@ fn test_settings_appearance_click_persists_theme() {
 }
 
 #[test]
+fn test_indexed_folders_page_renders_long_paths() {
+    let (mut app, tmp) = setup_test_app();
+    let long_folder = tmp
+        .path()
+        .join("a_really_long_folder_name_that_should_truncate_inside_the_indexed_folders_row");
+    std::fs::create_dir_all(&long_folder).unwrap();
+    app.service.add_folder(&long_folder).unwrap();
+    app.view = crate::app::View::Settings;
+    app.settings_page = crate::app::SettingsPage::IndexedFolders;
+
+    run_ui(&mut app, 2);
+    assert!(
+        app.service
+            .indexed_folders()
+            .iter()
+            .any(|folder| folder.path == long_folder),
+        "folder remains listed after rendering the row"
+    );
+}
+
+#[test]
 fn test_image_metadata_toggle_persists_through_service() {
     let (mut app, _tmp) = setup_test_app();
     assert!(!app.service.extract_image_metadata());

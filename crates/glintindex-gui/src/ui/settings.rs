@@ -534,7 +534,13 @@ fn indexed_folders_page(app: &mut GlintApp, ui: &mut egui::Ui) {
     page_header(ui, "Indexed Folders");
     let palette = Palette::of(ui);
 
-    if ui.button("Add Folder…").clicked()
+    if crate::theme::outlined_button(
+        ui,
+        "Add Folder…",
+        crate::theme::OutlinedButtonKind::Neutral,
+        None,
+    )
+    .clicked()
         && let Some(path) = rfd::FileDialog::new()
             .set_title("Select Folder to Index")
             .pick_folder()
@@ -562,37 +568,183 @@ fn indexed_folders_page(app: &mut GlintApp, ui: &mut egui::Ui) {
         return;
     }
 
-    for (path, enabled) in folders {
-        ui.horizontal(|ui| {
-            let badge = if enabled { "Enabled" } else { "Disabled" };
-            let badge_color = if enabled {
-                palette.accent
-            } else {
-                palette.text_disabled
-            };
-            ui.label(RichText::new(badge).color(badge_color).small());
-            ui.add(
-                egui::Label::new(path.display().to_string())
-                    .selectable(true)
-                    .truncate(),
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for (path, enabled) in folders {
+            let path_display = path.display().to_string();
+            let row_width = ui.available_width();
+            let gap = ui.spacing().item_spacing.x;
+            let toggle_width = outlined_action_width(ui, "Disable", palette)
+                .max(outlined_action_width(ui, "Enable", palette));
+            let remove_width = outlined_action_width(ui, "Remove", palette);
+            let action_width = toggle_width + gap + remove_width;
+            let left_width = (row_width - action_width - gap).max(0.0);
+            let row_height = ui
+                .spacing()
+                .interact_size
+                .y
+                .max(ui.text_style_height(&TextStyle::Monospace))
+                .max(ui.text_style_height(&TextStyle::Small) + 4.0)
+                + 12.0;
+
+            let row = ui.allocate_ui_with_layout(
+                egui::vec2(row_width, row_height),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(left_width, row_height),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            let (tag_width, tag_height) = status_tag_size(ui, palette);
+                            status_tag(ui, enabled, tag_width, tag_height, palette);
+
+                            let path_width = ui.available_width().max(1.0);
+                            ui.allocate_ui_with_layout(
+                                egui::vec2(path_width, row_height),
+                                Layout::left_to_right(Align::Center),
+                                |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(path_display.clone())
+                                                .text_style(TextStyle::Monospace)
+                                                .color(palette.text_primary),
+                                        )
+                                        .truncate()
+                                        .selectable(true),
+                                    )
+                                    .on_hover_text(path_display.clone());
+                                },
+                            );
+                        },
+                    );
+
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(action_width, row_height),
+                        Layout::right_to_left(Align::Center),
+                        |ui| {
+                            if crate::theme::outlined_button(
+                                ui,
+                                "Remove",
+                                crate::theme::OutlinedButtonKind::Destructive,
+                                Some(remove_width),
+                            )
+                            .clicked()
+                            {
+                                let _ = app.service.remove_folder(&path);
+                            }
+
+                            let toggle_label = if enabled { "Disable" } else { "Enable" };
+                            if crate::theme::outlined_button(
+                                ui,
+                                toggle_label,
+                                crate::theme::OutlinedButtonKind::Neutral,
+                                Some(toggle_width),
+                            )
+                            .clicked()
+                            {
+                                let _ = if enabled {
+                                    app.service.disable_folder(&path)
+                                } else {
+                                    app.service.enable_folder(&path)
+                                };
+                            }
+                        },
+                    );
+                },
             );
 
-            let toggle_label = if enabled { "Disable" } else { "Enable" };
-            if ui.button(toggle_label).clicked() {
-                let _ = if enabled {
-                    app.service.disable_folder(&path)
-                } else {
-                    app.service.enable_folder(&path)
-                };
-            }
-            if crate::theme::destructive_hover_button(ui, "Remove").clicked() {
-                let _ = app.service.remove_folder(&path);
-            }
-        });
-    }
+            let rect = row.response.rect;
+            ui.painter().rect_filled(
+                egui::Rect::from_min_max(
+                    egui::pos2(rect.left(), rect.bottom() - 1.0),
+                    egui::pos2(rect.right(), rect.bottom()),
+                ),
+                0.0,
+                palette.border,
+            );
+        }
+    });
 
     ui.add_space(8.0);
     ui.weak("Changes are saved immediately.");
+}
+
+/// Width needed for an outlined action button to keep its label on one line.
+fn outlined_action_width(ui: &egui::Ui, label: &str, palette: Palette) -> f32 {
+    let font = ui
+        .style()
+        .text_styles
+        .get(&TextStyle::Button)
+        .cloned()
+        .unwrap_or_else(|| FontId::proportional(13.0));
+    let text_width = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, palette.text_primary)
+        .size()
+        .x;
+    text_width + ui.spacing().button_padding.x * 2.0 + 4.0
+}
+
+/// Fixed dimensions for the enabled/disabled status tag.
+fn status_tag_size(ui: &egui::Ui, palette: Palette) -> (f32, f32) {
+    let font = ui
+        .style()
+        .text_styles
+        .get(&TextStyle::Small)
+        .cloned()
+        .unwrap_or_else(|| FontId::proportional(12.0));
+    let width = ["Enabled", "Disabled"]
+        .into_iter()
+        .map(|label| {
+            ui.painter()
+                .layout_no_wrap(label.to_owned(), font.clone(), palette.text_primary)
+                .size()
+                .x
+        })
+        .fold(0.0_f32, f32::max)
+        + 12.0;
+    let height = ui.text_style_height(&TextStyle::Small) + 4.0;
+    (width, height)
+}
+
+/// Draws the compact status tag shown at the start of a folder row.
+fn status_tag(ui: &mut egui::Ui, enabled: bool, width: f32, height: f32, palette: Palette) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
+    let (label, fill, border, text_color) = if enabled {
+        (
+            "Enabled",
+            palette.accent_soft,
+            palette.accent,
+            palette.text_primary,
+        )
+    } else {
+        (
+            "Disabled",
+            palette.input_bg,
+            palette.border,
+            palette.text_secondary,
+        )
+    };
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(1),
+        fill,
+        Stroke::new(1.0, border),
+        StrokeKind::Inside,
+    );
+    let font = ui
+        .style()
+        .text_styles
+        .get(&TextStyle::Small)
+        .cloned()
+        .unwrap_or_else(|| FontId::proportional(12.0));
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        font,
+        text_color,
+    );
 }
 
 // ── Ignored Patterns ───────────────────────────────────────────

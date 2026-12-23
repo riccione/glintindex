@@ -7,7 +7,10 @@ use eframe::egui::{self, Color32, FontFamily, TextStyle};
 use glintindex_core::Theme;
 
 use crate::app::{GlintApp, SettingsPage, View};
-use crate::theme::{Palette, apply_theme, configure_slider_style, visuals};
+use crate::theme::{
+    OutlinedButtonKind, Palette, apply_theme, configure_outlined_button_style,
+    configure_slider_style, visuals,
+};
 use crate::ui::settings::{step_theme, use_theme_dropdown};
 
 use super::{run_ui, setup_test_app, test_context};
@@ -82,6 +85,10 @@ fn test_theme_palettes_match_design_tokens() {
         Color32::from_rgb(0xE5, 0x6B, 0x6F)
     );
     assert_eq!(
+        Palette::DARK.destructive_soft,
+        Color32::from_rgba_unmultiplied(229, 107, 111, 36)
+    );
+    assert_eq!(
         Palette::DARK.slider_track,
         Color32::from_rgb(0x34, 0x3A, 0x42)
     );
@@ -114,6 +121,10 @@ fn test_theme_palettes_match_design_tokens() {
     assert_eq!(
         Palette::LIGHT.destructive,
         Color32::from_rgb(0xC9, 0x3B, 0x42)
+    );
+    assert_eq!(
+        Palette::LIGHT.destructive_soft,
+        Color32::from_rgba_unmultiplied(201, 59, 66, 26)
     );
     assert_eq!(
         Palette::LIGHT.slider_track,
@@ -157,6 +168,55 @@ fn test_slider_style_uses_theme_tokens_for_both_modes() {
             assert_eq!(widgets.fg_stroke.color, palette.text_primary);
             assert_eq!(widgets.fg_stroke.width, 1.5);
         }
+    }
+}
+
+#[test]
+fn test_outlined_buttons_use_border_and_destructive_hover_tokens() {
+    for palette in [Palette::DARK, Palette::LIGHT] {
+        let mut neutral = egui::Style::default();
+        configure_outlined_button_style(&mut neutral, palette, OutlinedButtonKind::Neutral);
+        assert_eq!(neutral.visuals.widgets.inactive.bg_stroke.width, 1.0);
+        assert_eq!(
+            neutral.visuals.widgets.inactive.bg_stroke.color,
+            palette.border
+        );
+        assert_eq!(neutral.visuals.widgets.inactive.corner_radius.nw, 2);
+        assert_eq!(
+            neutral.visuals.widgets.hovered.bg_stroke.color,
+            palette.accent
+        );
+        assert_eq!(
+            neutral.visuals.widgets.hovered.weak_bg_fill,
+            palette.accent_soft
+        );
+        assert_eq!(
+            neutral.visuals.widgets.active.bg_stroke.color,
+            palette.accent
+        );
+
+        let mut destructive = egui::Style::default();
+        configure_outlined_button_style(&mut destructive, palette, OutlinedButtonKind::Destructive);
+        assert_eq!(
+            destructive.visuals.widgets.inactive.bg_stroke.color,
+            palette.border
+        );
+        assert_eq!(
+            destructive.visuals.widgets.hovered.bg_stroke.color,
+            palette.destructive
+        );
+        assert_eq!(
+            destructive.visuals.widgets.hovered.weak_bg_fill,
+            palette.destructive_soft
+        );
+        assert_eq!(
+            destructive.visuals.widgets.hovered.fg_stroke.color,
+            palette.destructive
+        );
+        assert_eq!(
+            destructive.visuals.widgets.active.bg_stroke.color,
+            palette.destructive
+        );
     }
 }
 
