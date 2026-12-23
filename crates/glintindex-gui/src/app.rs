@@ -156,6 +156,8 @@ pub struct GlintApp {
     pub format_extension_draft: String,
     /// Validation or persistence error from the last file-format edit.
     pub format_error: Option<String>,
+    /// Filter text for the built-in content-format list.
+    pub format_filter_draft: String,
     /// Draft input for adding an ignore pattern in settings.
     pub ignored_pattern_draft: String,
     /// Validation or persistence error from the last ignore-pattern edit.
@@ -257,6 +259,7 @@ impl GlintApp {
             empty_error: None,
             format_extension_draft: String::new(),
             format_error: None,
+            format_filter_draft: String::new(),
             ignored_pattern_draft: String::new(),
             ignored_pattern_error: None,
             applied_theme: None,

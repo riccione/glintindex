@@ -200,6 +200,19 @@ fn test_file_formats_page_renders_custom_and_builtin_formats() {
 }
 
 #[test]
+fn test_file_formats_page_renders_empty_content_format_selection() {
+    let (mut app, _tmp) = setup_test_app();
+    app.view = crate::app::View::Settings;
+    app.settings_page = crate::app::SettingsPage::FileFormats;
+    app.service.set_indexed_extensions(&[]).unwrap();
+    app.format_filter_draft = "rs".to_string();
+    assert!(app.service.indexed_extensions().is_empty());
+
+    run_ui(&mut app, 2);
+    assert!(app.service.indexed_extensions().is_empty());
+}
+
+#[test]
 fn test_index_page_renders_index_size_and_last_run() {
     let (mut app, _tmp) = setup_test_app();
     app.view = crate::app::View::Settings;
