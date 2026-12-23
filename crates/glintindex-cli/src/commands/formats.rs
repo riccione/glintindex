@@ -62,6 +62,13 @@ pub enum FormatsCommand {
         extensions: Vec<String>,
     },
 
+    /// Disable all content formats (filename/path-only indexing)
+    ///
+    /// # Example
+    ///
+    ///   glintindex formats clear
+    Clear,
+
     /// Restore the built-in parser defaults
     ///
     /// # Example
@@ -136,6 +143,12 @@ pub fn execute(config_path: &str, command: FormatsCommand) -> Result<()> {
                 .context("Failed to set formats")?;
             Ok(())
         }),
+        FormatsCommand::Clear => execute_change(path, |service| {
+            service
+                .set_indexed_extensions(&[])
+                .context("Failed to clear content formats")?;
+            Ok(())
+        }),
         FormatsCommand::Reset => execute_change(path, |service| {
             service
                 .reset_indexed_extensions()
@@ -193,7 +206,11 @@ fn execute_change(
     apply(&mut service)?;
 
     println!("Content formats updated:");
-    println!("  {}", service.indexed_extensions().join(", "));
+    if service.indexed_extensions().is_empty() {
+        println!("  (none — filename/path indexing only)");
+    } else {
+        println!("  {}", service.indexed_extensions().join(", "));
+    }
     println!(
         "\nRun `glintindex index` to apply the change. All files remain searchable by filename/path."
     );
@@ -277,15 +294,20 @@ mod tests {
         )
         .unwrap();
         assert_eq!(loader::load(&path).unwrap().indexed_extensions, vec!["rst"]);
-        assert!(
-            execute(
-                path_str,
-                FormatsCommand::Remove {
-                    extensions: vec!["rst".into()],
-                },
-            )
-            .is_err()
-        );
+        execute(
+            path_str,
+            FormatsCommand::Remove {
+                extensions: vec!["rst".into()],
+            },
+        )
+        .unwrap();
+        assert!(loader::load(&path).unwrap().indexed_extensions.is_empty());
+    }
+
+    #[test]
+    fn parses_clear_command() {
+        let parsed = TestCli::try_parse_from(["test", "clear"]).unwrap();
+        assert!(matches!(parsed.command, FormatsCommand::Clear));
     }
 
     #[test]

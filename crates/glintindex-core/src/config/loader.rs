@@ -147,8 +147,8 @@ ignored_folders = [
 ]
 
 # File extensions whose contents are extracted (without a leading dot).
-# Every other file stays searchable by filename/path. Extensions without a
-# built-in parser are read as plain text.
+# Every non-ignored file stays searchable by filename/path even when this
+# list is empty. Extensions without a built-in parser are read as plain text.
 indexed_extensions = {indexed_extensions}
 
 # Directory where the search index is stored.

@@ -711,19 +711,14 @@ impl ApplicationService {
         Ok(())
     }
 
-    /// Replaces the enabled extension list and persists it.
+    /// Replaces the content-extraction extension list and persists it.
     ///
-    /// At least one valid extension is required. Changes take effect on the
+    /// An empty list disables content extraction while every non-ignored
+    /// file remains searchable by filename/path. Changes take effect on the
     /// next indexing run; an active watcher is restarted with the new list.
     pub fn set_indexed_extensions(&mut self, extensions: &[String]) -> Result<()> {
         let selection = ExtensionSelection::new(extensions)?;
-        let next = selection.to_vec();
-        if next.is_empty() {
-            return Err(GlintIndexError::InvalidInput(
-                "at least one file extension must remain enabled".to_string(),
-            ));
-        }
-        self.apply_indexed_extensions(next)
+        self.apply_indexed_extensions(selection.to_vec())
     }
 
     /// Adds one file extension and persists the change.
@@ -738,9 +733,7 @@ impl ApplicationService {
         self.apply_indexed_extensions(selection.to_vec())
     }
 
-    /// Removes one file extension and persists the change.
-    ///
-    /// The last enabled extension cannot be removed.
+    /// Removes one content-extraction extension and persists the change.
     pub fn remove_indexed_extension(&mut self, extension: &str) -> Result<()> {
         let normalized = crate::config::normalize_extension(extension)?;
         let mut selection =
@@ -749,11 +742,6 @@ impl ApplicationService {
             return Err(GlintIndexError::InvalidInput(format!(
                 "file extension not enabled: {normalized}"
             )));
-        }
-        if selection.is_empty() {
-            return Err(GlintIndexError::InvalidInput(
-                "at least one file extension must remain enabled".to_string(),
-            ));
         }
         self.apply_indexed_extensions(selection.to_vec())
     }
@@ -1559,7 +1547,7 @@ mod tests {
     }
 
     #[test]
-    fn extension_settings_persist_and_guard_last_format() {
+    fn extension_settings_persist_and_allow_no_content_formats() {
         let tmp = TempDir::new().unwrap();
         let config_path = tmp.path().join("config.toml");
         let config = test_config(&tmp);
@@ -1572,13 +1560,14 @@ mod tests {
 
         service.remove_indexed_extension("rs").unwrap();
         assert_eq!(service.indexed_extensions(), &["txt"]);
-        assert!(service.remove_indexed_extension("txt").is_err());
+        service.remove_indexed_extension("txt").unwrap();
+        assert!(service.indexed_extensions().is_empty());
         drop(service);
 
         let mut service = ApplicationService::with_config_path(&config_path).unwrap();
-        assert_eq!(service.indexed_extensions(), &["txt"]);
+        assert!(service.indexed_extensions().is_empty());
         service.add_indexed_extension("md").unwrap();
-        assert_eq!(service.indexed_extensions(), &["md", "txt"]);
+        assert_eq!(service.indexed_extensions(), &["md"]);
 
         service.reset_indexed_extensions().unwrap();
         assert_eq!(service.indexed_extensions(), service.supported_extensions());
