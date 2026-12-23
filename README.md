@@ -195,7 +195,7 @@ glintindex-cli folders disable ~/Documents
 
 ### Manage file formats
 
-Every non-ignored file is searchable by filename and path. Configured content formats control which files also have their contents extracted. Built-in parser formats are enabled by default; custom extensions are read as plain text. Changes apply on the next indexing run.
+Every non-ignored file is searchable by filename and path. Configured content formats control which files also have their contents extracted. Built-in parser formats are enabled by default; custom extensions are read as plain text. An empty content-format list is valid and means filename/path-only indexing. Changes apply on the next indexing run.
 
 ```bash
 # Show content formats and available built-in parsers
@@ -209,6 +209,9 @@ glintindex-cli formats remove pdf docx
 
 # Replace content formats with an exact list
 glintindex-cli formats set txt md rs
+
+# Clear all content formats (filename/path-only indexing)
+glintindex-cli formats clear
 
 # Restore built-in defaults
 glintindex-cli formats reset
@@ -304,7 +307,7 @@ Access settings via the Settings button in the toolbar:
 - **Indexed Folders**: Add, remove, enable, or disable indexed folders
 - **Ignored Patterns**: Exclude files or directories by exact name or wildcard (`.*` for hidden names, `*.tmp`, `.*/` for hidden directories only)
 - **Appearance**: Theme selection, font size (8-32pt)
-- **File Formats**: Choose which extensions have contents extracted, add custom text extensions, enable optional EXIF image metadata, reset defaults, and trigger re-indexing
+- **File Formats**: Filter grouped built-in content formats, select all/clear/reset defaults, add custom text extensions, enable optional EXIF image metadata, and trigger re-indexing
 - **Index**: Toggle startup indexing, trigger index/rebuild/clear actions, and view indexed document/folder counts, total index size, index location, and last indexing run details
 
 ## Configuration
