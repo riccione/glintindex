@@ -291,6 +291,7 @@ glintindex
 - **All-file discovery**: Every non-ignored file is searchable by filename/path; configured content formats additionally extract searchable contents
 - **Optional image metadata**: Extract safe descriptive EXIF fields from images when enabled (disabled by default)
 - **File preview**: Preview with line numbers and highlighted search matches; search results show only the matching lines plus a configurable number of context lines above and below
+- **Image preview**: Preview PNG, JPEG, GIF, WebP, BMP, and TIFF images directly in the preview pane with bounded decoding and downscaling
 - **File actions**: Open files, reveal in file manager, copy file path
 - **Settings**: Configure theme (light/dark/system), font size, indexed folders, ignored folders, and file formats to index
 - **Index management**: Index all folders, rebuild index, or clear index from the GUI
