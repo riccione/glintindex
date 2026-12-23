@@ -33,6 +33,7 @@ walkdir.workspace = true
 globset.workspace = true
 syntect.workspace = true
 rusqlite.workspace = true
+image.workspace = true
 
 # Document parser dependencies
 pdf-extract = { workspace = true, optional = true }
