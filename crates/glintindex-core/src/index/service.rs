@@ -53,7 +53,7 @@ const DEFAULT_WRITER_HEAP: usize = 50_000_000;
 /// ```
 pub struct IndexService {
     index: Index,
-    writer: UnsafeCell<IndexWriter>,
+    writer: UnsafeCell<Option<IndexWriter>>,
     reader: IndexReader,
     fields: Arc<IndexFields>,
     index_path: PathBuf,
@@ -135,7 +135,7 @@ impl IndexService {
 
         Ok(Self {
             index,
-            writer: UnsafeCell::new(writer),
+            writer: UnsafeCell::new(Some(writer)),
             reader,
             fields,
             index_path: index_path.to_path_buf(),
@@ -200,6 +200,22 @@ impl IndexService {
         self.metadata.as_ref()
     }
 
+    /// Returns exclusive mutable access to the writer.
+    ///
+    /// Callers must hold the outer `IndexService` mutex for the duration of
+    /// the operation; the inner writer is temporarily absent only while
+    /// quiescing for clear-and-reclaim.
+    #[allow(clippy::mut_from_ref)]
+    fn writer_mut(&self) -> &mut IndexWriter {
+        // SAFETY: IndexService access is serialized by its outer mutex and
+        // no method holds a writer borrow across another writer access.
+        unsafe {
+            (*self.writer.get())
+                .as_mut()
+                .expect("index writer must be present outside clear-and-reclaim")
+        }
+    }
+
     /// Commits all pending changes to the index.
     ///
     /// This must be called after adding, updating, or removing
@@ -209,10 +225,7 @@ impl IndexService {
     ///
     /// Returns [`GlintIndexError::Index`] if the commit fails.
     pub fn commit(&self) -> Result<()> {
-        // SAFETY: commit is not called concurrently.
-        unsafe {
-            (*self.writer.get()).commit()?;
-        }
+        self.writer_mut().commit()?;
         self.reader.reload()?;
         Ok(())
     }
@@ -513,13 +526,10 @@ impl IndexService {
         let tantivy_doc = document_to_tantivy(document, &self.fields);
         let path_term =
             tantivy::Term::from_field_text(self.fields.path, &document.path.to_string_lossy());
-        // SAFETY: update operations are not called concurrently.
-        unsafe {
-            (*self.writer.get()).delete_term(path_term);
-            (*self.writer.get())
-                .add_document(tantivy_doc)
-                .map_err(|e| GlintIndexError::Index(format!("failed to update document: {e}")))?;
-        }
+        self.writer_mut().delete_term(path_term);
+        self.writer_mut()
+            .add_document(tantivy_doc)
+            .map_err(|e| GlintIndexError::Index(format!("failed to update document: {e}")))?;
 
         // Buffer metadata for batch flush
         self.buffer_metadata(document, content_state);
@@ -528,15 +538,127 @@ impl IndexService {
     }
 }
 
+impl IndexService {
+    /// Clears every document and verifies obsolete index files are reclaimed.
+    ///
+    /// Existing merge/worker threads are drained by consuming the writer
+    /// before a fresh writer clears the index. This removes lingering
+    /// `SegmentMeta` references that otherwise make Tantivy's garbage
+    /// collector retain old segment files. All work happens while the
+    /// caller holds the exclusive `IndexService` mutex.
+    pub fn clear_and_reclaim(&self) -> Result<()> {
+        let before_size = self.calculate_index_size().unwrap_or(0);
+        let previous_writer = unsafe { (*self.writer.get()).take() }
+            .ok_or_else(|| GlintIndexError::Index("index writer already taken".to_string()))?;
+        let drain_result = previous_writer.wait_merging_threads();
+        if let Err(err) = &drain_result {
+            tracing::warn!(
+                target: "glintindex::index",
+                error = %err,
+                "failed while draining index writer before clear"
+            );
+        }
+
+        let fresh_writer = self.index.writer(DEFAULT_WRITER_HEAP)?;
+        // SAFETY: access is serialized by the outer IndexService mutex.
+        unsafe {
+            *self.writer.get() = Some(fresh_writer);
+        }
+
+        self.writer_mut()
+            .delete_all_documents()
+            .map_err(|err| GlintIndexError::Index(format!("failed to clear index: {err}")))?;
+        self.writer_mut().commit()?;
+        self.reader.reload()?;
+
+        let reclaim_result = self.reclaim_obsolete_segment_files();
+        let metadata_result = self.clear_metadata_store();
+
+        tracing::info!(
+            target: "glintindex::index",
+            size_before = before_size,
+            size_after = self.calculate_index_size().unwrap_or(0),
+            reclaim_ok = reclaim_result.is_ok(),
+            metadata_ok = metadata_result.is_ok(),
+            "cleared index and reclaimed storage"
+        );
+
+        reclaim_result?;
+        metadata_result?;
+        drain_result?;
+        Ok(())
+    }
+
+    fn reclaim_obsolete_segment_files(&self) -> Result<()> {
+        for attempt in 0..2 {
+            let collection = self
+                .writer_mut()
+                .garbage_collect_files()
+                .wait()
+                .map_err(|err| {
+                    GlintIndexError::Index(format!("failed to reclaim index files: {err}"))
+                })?;
+            let remaining = self.count_segment_files()?;
+            tracing::info!(
+                target: "glintindex::index",
+                attempt,
+                deleted = collection.deleted_files.len(),
+                failed = collection.failed_to_delete_files.len(),
+                remaining,
+                "index segment garbage collection completed"
+            );
+            if remaining == 0 {
+                return Ok(());
+            }
+        }
+
+        let remaining = self.count_segment_files()?;
+        Err(GlintIndexError::Index(format!(
+            "index was cleared but {remaining} obsolete segment files remain on disk"
+        )))
+    }
+
+    fn count_segment_files(&self) -> Result<usize> {
+        let mut count = 0;
+        for entry in std::fs::read_dir(&self.index_path)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_file() {
+                continue;
+            }
+            let is_segment = entry
+                .path()
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| {
+                    matches!(
+                        extension,
+                        "store" | "temp" | "term" | "idx" | "pos" | "fast" | "fieldnorm" | "del"
+                    )
+                });
+            if is_segment {
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+
+    fn clear_metadata_store(&self) -> Result<()> {
+        if let Some(repo) = &self.metadata {
+            let guard = repo.lock().map_err(|err| {
+                GlintIndexError::Metadata(format!("metadata lock poisoned: {err}"))
+            })?;
+            guard.clear()?;
+        }
+        Ok(())
+    }
+}
+
 impl DocumentIndexer for IndexService {
     fn add_document(&self, document: &Document) -> Result<()> {
         let tantivy_doc = document_to_tantivy(document, &self.fields);
-        // SAFETY: add_document is not called concurrently with other writer mutations.
-        unsafe {
-            (*self.writer.get())
-                .add_document(tantivy_doc)
-                .map_err(|e| GlintIndexError::Index(format!("failed to add document: {e}")))?;
-        }
+        self.writer_mut()
+            .add_document(tantivy_doc)
+            .map_err(|e| GlintIndexError::Index(format!("failed to add document: {e}")))?;
         Ok(())
     }
 
@@ -551,10 +673,7 @@ impl DocumentIndexer for IndexService {
 
     fn remove_document(&self, path: &Path) -> Result<()> {
         let path_term = tantivy::Term::from_field_text(self.fields.path, &path.to_string_lossy());
-        // SAFETY: delete_term is not called concurrently.
-        unsafe {
-            (*self.writer.get()).delete_term(path_term);
-        }
+        self.writer_mut().delete_term(path_term);
 
         // Remove metadata record
         if let Some(ref repo) = self.metadata
@@ -567,36 +686,7 @@ impl DocumentIndexer for IndexService {
     }
 
     fn rebuild(&self) -> Result<()> {
-        // SAFETY: rebuild is not called concurrently.
-        unsafe {
-            (*self.writer.get())
-                .delete_all_documents()
-                .map_err(|e| GlintIndexError::Index(format!("failed to clear index: {e}")))?;
-            (*self.writer.get()).commit()?;
-        }
-
-        // Reload first so the reader drops references to the deleted
-        // segments; otherwise Tantivy's commit-time GC cannot unlink their
-        // files and they remain as dead disk usage.
-        self.reader.reload()?;
-        let collection = unsafe { (*self.writer.get()).garbage_collect_files().wait() }
-            .map_err(|e| GlintIndexError::Index(format!("failed to reclaim index files: {e}")))?;
-        if !collection.failed_to_delete_files.is_empty() {
-            tracing::warn!(
-                target: "glintindex::index",
-                count = collection.failed_to_delete_files.len(),
-                "some obsolete index segment files could not be deleted"
-            );
-        }
-
-        // Clear and compact metadata database
-        if let Some(ref repo) = self.metadata
-            && let Ok(guard) = repo.lock()
-        {
-            guard.clear()?;
-        }
-
-        Ok(())
+        self.clear_and_reclaim()
     }
 }
 
@@ -813,18 +903,23 @@ mod tests {
     #[test]
     fn rebuild_reclaims_obsolete_segment_files_and_shrinks_size() {
         let (service, tmp) = temp_index_service();
-        for i in 0..300 {
-            let content = format!(
-                "document-{i} {}",
-                "unique searchable contentPayload ".repeat(80)
-            );
-            let doc = sample_document(&format!("file_{i}.txt"), &content);
-            service
-                .update_document_with_content_state(&doc, CONTENT_STATE_INDEXED)
-                .unwrap();
+        // Commit in many batches so merge work can be in flight when clear
+        // runs, matching a live incremental indexing session.
+        for batch in 0..30 {
+            for offset in 0..10 {
+                let i = batch * 10 + offset;
+                let content = format!(
+                    "document-{i} {}",
+                    "unique searchable contentPayload ".repeat(80)
+                );
+                let doc = sample_document(&format!("file_{i}.txt"), &content);
+                service
+                    .update_document_with_content_state(&doc, CONTENT_STATE_INDEXED)
+                    .unwrap();
+            }
+            service.commit().unwrap();
         }
         service.flush_metadata_buffer().unwrap();
-        service.commit().unwrap();
         service.reload_reader().unwrap();
 
         let is_segment_file = |path: &std::path::Path| {
@@ -857,6 +952,36 @@ mod tests {
             after < before,
             "index size did not shrink: before={before}, after={after}"
         );
+    }
+
+    #[test]
+    fn clear_reclaims_files_with_old_searcher_handle() {
+        let (service, tmp) = temp_index_service();
+        let doc = sample_document("held.txt", &"held searcher ".repeat(2000));
+        service
+            .update_document_with_content_state(&doc, CONTENT_STATE_INDEXED)
+            .unwrap();
+        service.flush_metadata_buffer().unwrap();
+        service.commit().unwrap();
+
+        let old_searcher = service.reader.searcher();
+        service
+            .rebuild()
+            .expect("clear reclaims obsolete files even if an old searcher handle exists");
+        assert_eq!(service.statistics().unwrap().indexed_documents, 0);
+
+        let segments = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| {
+                matches!(
+                    entry.path().extension().and_then(|ext| ext.to_str()),
+                    Some("store" | "term" | "idx" | "pos" | "fast" | "fieldnorm" | "del")
+                )
+            })
+            .count();
+        assert_eq!(segments, 0);
+        drop(old_searcher);
     }
 
     #[test]
