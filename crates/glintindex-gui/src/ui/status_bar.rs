@@ -14,7 +14,8 @@ pub fn show(app: &mut GlintApp, ui: &mut egui::Ui) {
             ui.weak(&app.status);
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let next = ui.add_enabled(
+                let next = crate::theme::add_enabled(
+                    ui,
                     app.current_page < app.total_pages,
                     egui::Button::new("Next"),
                 );
@@ -24,7 +25,11 @@ pub fn show(app: &mut GlintApp, ui: &mut egui::Ui) {
 
                 ui.label(format!("Page {} of {}", app.current_page, app.total_pages));
 
-                let prev = ui.add_enabled(app.current_page > 1, egui::Button::new("Previous"));
+                let prev = crate::theme::add_enabled(
+                    ui,
+                    app.current_page > 1,
+                    egui::Button::new("Previous"),
+                );
                 if prev.clicked() {
                     app.change_page(-1);
                 }

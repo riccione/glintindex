@@ -8,11 +8,14 @@
 use eframe::egui;
 
 use crate::app::{GlintApp, SettingsPage, View};
+use crate::theme::Palette;
 use crate::ui::settings;
 
 /// Draws the empty/welcome view.
 pub fn show(app: &mut GlintApp, ui: &mut egui::Ui) {
-    egui::CentralPanel::default().show(ui, |ui| {
+    let palette = Palette::of(ui);
+    let frame = egui::Frame::central_panel(ui.style()).fill(palette.app_bg);
+    egui::CentralPanel::default().frame(frame).show(ui, |ui| {
         ui.vertical_centered(|ui| {
             ui.add_space(ui.available_height() * 0.25);
 

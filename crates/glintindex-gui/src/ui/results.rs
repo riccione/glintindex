@@ -8,10 +8,12 @@
 use eframe::egui::{self, Label, Sense};
 
 use crate::app::GlintApp;
+use crate::theme::Palette;
 
 /// Draws the results side panel.
 pub fn show(app: &mut GlintApp, ui: &mut egui::Ui) {
     let saved_width = app.service.config().main_split_width();
+    let palette = Palette::of(ui);
     let mut new_selection = None;
 
     let panel = egui::Panel::left("results_panel")
@@ -37,8 +39,7 @@ pub fn show(app: &mut GlintApp, ui: &mut egui::Ui) {
                                 ui.text_style_height(&egui::TextStyle::Body),
                             ),
                         );
-                        ui.painter()
-                            .rect_filled(rect, 0.0, ui.visuals().selection.bg_fill);
+                        ui.painter().rect_filled(rect, 0.0, palette.accent_soft);
                     }
                     // selectable(false): rows are list items, not text —
                     // keeps egui's label text-selection from showing an

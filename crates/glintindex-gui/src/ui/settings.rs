@@ -9,6 +9,7 @@ use eframe::egui::{self, Align, Layout, RichText};
 
 use crate::app::{GlintApp, IndexJob, SettingsPage, View};
 use crate::search::query_eligible;
+use crate::theme::Palette;
 
 /// Application version from Cargo.toml at compile time.
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -59,7 +60,9 @@ pub fn show(app: &mut GlintApp, ui: &mut egui::Ui) {
             }
         });
 
-    egui::CentralPanel::default().show(ui, |ui| {
+    let palette = Palette::of(ui);
+    let frame = egui::Frame::central_panel(ui.style()).fill(palette.app_bg);
+    egui::CentralPanel::default().frame(frame).show(ui, |ui| {
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             app.discard_font_size();
             app.leave_settings();
@@ -108,10 +111,9 @@ fn nav_panel_width(ui: &egui::Ui) -> f32 {
 
 /// No-wrap pixel width of `text` rendered with `font_id`.
 fn measure_label_width(ui: &egui::Ui, text: &str, font_id: &egui::FontId) -> f32 {
+    let color = Palette::of(ui).text_primary;
     ui.ctx()
-        .fonts_mut(|fonts| {
-            fonts.layout_no_wrap(text.to_owned(), font_id.clone(), egui::Color32::WHITE)
-        })
+        .fonts_mut(|fonts| fonts.layout_no_wrap(text.to_owned(), font_id.clone(), color))
         .size()
         .x
 }
@@ -136,13 +138,9 @@ fn toggle_switch(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
         response.mark_changed();
     }
 
-    let visuals = ui.visuals();
+    let palette = Palette::of(ui);
     let rounding = rect.height() / 2.0;
-    let track = if *on {
-        visuals.selection.bg_fill
-    } else {
-        visuals.faint_bg_color
-    };
+    let track = if *on { palette.accent } else { palette.border };
     ui.painter().rect_filled(rect, rounding, track);
 
     // Knob diameter is height-4; center travels width - height total.
@@ -150,9 +148,9 @@ fn toggle_switch(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
     let t = ui.ctx().animate_bool(response.id, *on);
     let cx = rect.left() + 2.0 + (rect.height() - 4.0) / 2.0 + t * travel.max(0.0);
     let knob_color = if *on {
-        egui::Color32::WHITE
+        palette.panel_bg
     } else {
-        visuals.strong_text_color()
+        palette.text_primary
     };
     ui.painter().circle_filled(
         egui::pos2(cx, rect.center().y),
@@ -208,6 +206,7 @@ fn general_page(app: &mut GlintApp, ui: &mut egui::Ui) {
 
 fn appearance_page(app: &mut GlintApp, ui: &mut egui::Ui) {
     page_header(ui, "Appearance");
+    let palette = Palette::of(ui);
 
     ui.label(RichText::new("Theme").strong());
     let current = app.service.config().theme;
@@ -229,10 +228,15 @@ fn appearance_page(app: &mut GlintApp, ui: &mut egui::Ui) {
     ui.label(RichText::new("Font Size").strong());
     let current = app.service.config().clamped_font_size() as i32;
     let mut size = app.font_size_draft.unwrap_or(current);
-    let slider = ui.add(
-        egui::Slider::new(&mut size, FONT_SIZE_MIN..=FONT_SIZE_MAX)
-            .text("Application font size (8–32)"),
-    );
+    let slider = ui
+        .scope(|ui| {
+            ui.visuals_mut().selection.bg_fill = palette.accent;
+            ui.add(
+                egui::Slider::new(&mut size, FONT_SIZE_MIN..=FONT_SIZE_MAX)
+                    .text("Application font size (8–32)"),
+            )
+        })
+        .inner;
     if slider.changed() {
         // Stage only: the slider and value box show the draft live,
         // but the font is applied on release / Enter / click-outside.
@@ -256,6 +260,7 @@ fn appearance_page(app: &mut GlintApp, ui: &mut egui::Ui) {
 
 fn indexed_folders_page(app: &mut GlintApp, ui: &mut egui::Ui) {
     page_header(ui, "Indexed Folders");
+    let palette = Palette::of(ui);
 
     if ui.button("Add Folder…").clicked()
         && let Some(path) = rfd::FileDialog::new()
@@ -289,9 +294,9 @@ fn indexed_folders_page(app: &mut GlintApp, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             let badge = if enabled { "Enabled" } else { "Disabled" };
             let badge_color = if enabled {
-                ui.visuals().selection.bg_fill
+                palette.accent
             } else {
-                ui.visuals().error_fg_color
+                palette.text_disabled
             };
             ui.label(RichText::new(badge).color(badge_color).small());
             ui.add(
@@ -308,7 +313,7 @@ fn indexed_folders_page(app: &mut GlintApp, ui: &mut egui::Ui) {
                     app.service.enable_folder(&path)
                 };
             }
-            if ui.button("Remove").clicked() {
+            if crate::theme::destructive_hover_button(ui, "Remove").clicked() {
                 let _ = app.service.remove_folder(&path);
             }
         });
@@ -332,9 +337,10 @@ fn ignored_folders_page(app: &mut GlintApp, ui: &mut egui::Ui) {
 
     let mut submit = false;
     ui.horizontal(|ui| {
-        let response = ui.add(
-            egui::TextEdit::singleline(&mut app.ignored_pattern_draft)
-                .hint_text("Name or wildcard pattern, e.g. .*"),
+        let response = crate::theme::text_input(
+            ui,
+            &mut app.ignored_pattern_draft,
+            "Name or wildcard pattern, e.g. .*",
         );
         submit |= response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         submit |= ui.button("Add").clicked();
@@ -368,7 +374,7 @@ fn ignored_folders_page(app: &mut GlintApp, ui: &mut egui::Ui) {
     for name in names {
         ui.horizontal(|ui| {
             ui.label(&name);
-            if ui.small_button("Remove").clicked() {
+            if crate::theme::destructive_hover_small_button(ui, "Remove").clicked() {
                 match app.service.remove_ignored_folder(&name) {
                     Ok(()) => app.ignored_pattern_error = None,
                     Err(err) => app.ignored_pattern_error = Some(err.to_string()),
@@ -405,10 +411,7 @@ fn file_formats_page(app: &mut GlintApp, ui: &mut egui::Ui) {
             }
         }
         let can_index = app.service.has_enabled_folders() && !app.service.is_indexing();
-        if ui
-            .add_enabled(can_index, egui::Button::new("Re-index Now"))
-            .clicked()
-        {
+        if crate::theme::add_enabled(ui, can_index, egui::Button::new("Re-index Now")).clicked() {
             app.start_index_job(IndexJob::IndexAll);
         }
         if app.service.is_indexing() {
@@ -421,10 +424,8 @@ fn file_formats_page(app: &mut GlintApp, ui: &mut egui::Ui) {
     ui.label(RichText::new("Add custom format").strong());
     let mut submit = false;
     ui.horizontal(|ui| {
-        let response = ui.add(
-            egui::TextEdit::singleline(&mut app.format_extension_draft)
-                .hint_text("Extension, e.g. tex"),
-        );
+        let response =
+            crate::theme::text_input(ui, &mut app.format_extension_draft, "Extension, e.g. tex");
         submit |= response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         submit |= ui.button("Add").clicked();
     });
@@ -463,7 +464,7 @@ fn file_formats_page(app: &mut GlintApp, ui: &mut egui::Ui) {
         for extension in custom {
             ui.horizontal(|ui| {
                 ui.label(format!("{extension}  (custom, plain text)"));
-                if ui.small_button("Remove").clicked() {
+                if crate::theme::destructive_hover_small_button(ui, "Remove").clicked() {
                     match app.service.remove_indexed_extension(extension) {
                         Ok(()) => app.format_error = None,
                         Err(err) => app.format_error = Some(err.to_string()),
@@ -487,7 +488,7 @@ fn file_formats_page(app: &mut GlintApp, ui: &mut egui::Ui) {
         .show(ui, |ui| {
             for (index, extension) in supported.iter().enumerate() {
                 let mut checked = enabled.iter().any(|ext| ext == extension);
-                if ui.checkbox(&mut checked, extension).changed() {
+                if crate::theme::checkbox(ui, &mut checked, extension).changed() {
                     toggle = Some((extension.clone(), checked));
                 }
                 if (index + 1) % 4 == 0 {
@@ -511,10 +512,13 @@ fn file_formats_page(app: &mut GlintApp, ui: &mut egui::Ui) {
     ui.label(RichText::new("Image metadata").strong());
     let available = glintindex_core::image_metadata_available();
     let mut extract = app.service.extract_image_metadata();
-    let checkbox = ui.add_enabled(
-        available,
-        egui::Checkbox::new(&mut extract, "Extract EXIF metadata from images"),
-    );
+    let checkbox = if available {
+        crate::theme::checkbox(ui, &mut extract, "Extract EXIF metadata from images")
+    } else {
+        crate::theme::disabled_scope(ui, |ui| {
+            ui.checkbox(&mut extract, "Extract EXIF metadata from images")
+        })
+    };
     if checkbox.changed() {
         match app.service.set_extract_image_metadata(extract) {
             Ok(()) => app.format_error = None,
@@ -541,32 +545,20 @@ fn index_page(app: &mut GlintApp, ui: &mut egui::Ui) {
     page_header(ui, "Index");
 
     let mut auto = app.service.config().index_on_startup;
-    if ui
-        .checkbox(&mut auto, "Index automatically at startup")
-        .changed()
-    {
+    if crate::theme::checkbox(ui, &mut auto, "Index automatically at startup").changed() {
         let _ = app.service.set_index_on_startup(auto);
     }
 
     ui.add_space(8.0);
     let busy = app.service.is_indexing() || app.progress_active;
     ui.horizontal(|ui| {
-        if ui
-            .add_enabled(!busy, egui::Button::new("Index All"))
-            .clicked()
-        {
+        if crate::theme::add_enabled(ui, !busy, egui::Button::new("Index All")).clicked() {
             app.start_index_job(IndexJob::IndexAll);
         }
-        if ui
-            .add_enabled(!busy, egui::Button::new("Rebuild Index"))
-            .clicked()
-        {
+        if crate::theme::add_enabled(ui, !busy, egui::Button::new("Rebuild Index")).clicked() {
             app.start_index_job(IndexJob::Rebuild);
         }
-        if ui
-            .add_enabled(!busy, egui::Button::new("Clear Index"))
-            .clicked()
-        {
+        if crate::theme::add_enabled(ui, !busy, egui::Button::new("Clear Index")).clicked() {
             app.start_index_job(IndexJob::Clear);
         }
     });

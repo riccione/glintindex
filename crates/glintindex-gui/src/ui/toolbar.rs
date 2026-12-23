@@ -10,9 +10,11 @@
 use eframe::egui::{self, Key};
 
 use crate::app::{GlintApp, SettingsPage, View};
+use crate::theme::Palette;
 
 /// Draws the top toolbar panel.
 pub fn show(app: &mut GlintApp, ui: &mut egui::Ui) {
+    let palette = Palette::of(ui);
     egui::Panel::top("toolbar").show(ui, |ui| {
         ui.horizontal(|ui| {
             if ui.button("Settings").clicked() {
@@ -22,10 +24,11 @@ pub fn show(app: &mut GlintApp, ui: &mut egui::Ui) {
 
             ui.add_space(8.0);
 
-            let response = ui.add(
-                egui::TextEdit::singleline(&mut app.search_text)
-                    .hint_text("Search files…")
-                    .desired_width(f32::INFINITY),
+            let response = crate::theme::text_input_with_width(
+                ui,
+                &mut app.search_text,
+                "Search files…",
+                f32::INFINITY,
             );
 
             // Clear icon overlaid on the right edge of the field, shown
@@ -45,15 +48,14 @@ pub fn show(app: &mut GlintApp, ui: &mut egui::Ui) {
                     .on_hover_text("Clear search")
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
                 if clear.hovered() || clear.is_pointer_button_down_on() {
-                    ui.painter()
-                        .rect_filled(rect, 3.0, ui.visuals().faint_bg_color);
+                    ui.painter().rect_filled(rect, 3.0, palette.accent_soft);
                 }
                 ui.painter().text(
                     rect.center(),
                     egui::Align2::CENTER_CENTER,
                     "✖",
                     egui::FontId::proportional(side * 0.7),
-                    ui.visuals().text_color(),
+                    palette.text_primary,
                 );
                 if clear.clicked() {
                     app.clear_search();

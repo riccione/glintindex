@@ -10,13 +10,13 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use eframe::egui::{
-    self, Color32, FontId,
+    self,
     text::{LayoutJob, TextFormat},
 };
 
 use crate::app::GlintApp;
 use crate::preview_model::{LineStyle, PreviewModel};
-use crate::theme::MATCH_BACKGROUND;
+use crate::theme::Palette;
 
 /// Placeholder shown when nothing is selected.
 pub const PLACEHOLDER_TEXT: &str = "Select a file to preview";
@@ -27,38 +27,37 @@ pub const LOADING_TEXT: &str = "Loading preview…";
 pub struct PreviewLayoutCache {
     model_version: u64,
     font_size: u32,
-    text_color: Color32,
-    weak_text_color: Color32,
+    palette: Palette,
     pub job: Arc<LayoutJob>,
 }
 
 impl PreviewLayoutCache {
-    fn new(model_version: u64, font_size: u32, visuals: &egui::Visuals, job: LayoutJob) -> Self {
+    fn new(model_version: u64, font_size: u32, palette: Palette, job: LayoutJob) -> Self {
         Self {
             model_version,
             font_size,
-            text_color: visuals.text_color(),
-            weak_text_color: visuals.weak_text_color(),
+            palette,
             job: Arc::new(job),
         }
     }
 
-    fn matches(&self, model_version: u64, font_size: u32, visuals: &egui::Visuals) -> bool {
+    fn matches(&self, model_version: u64, font_size: u32, palette: Palette) -> bool {
         self.model_version == model_version
             && self.font_size == font_size
-            && self.text_color == visuals.text_color()
-            && self.weak_text_color == visuals.weak_text_color()
+            && self.palette == palette
     }
 }
 
 /// Draws the preview panel (action bar + scrollable preview).
 pub fn show(app: &mut GlintApp, ui: &mut egui::Ui) {
-    egui::CentralPanel::default().show(ui, |ui| {
+    let palette = Palette::of(ui);
+    let frame = egui::Frame::central_panel(ui.style()).fill(palette.app_bg);
+    egui::CentralPanel::default().frame(frame).show(ui, |ui| {
         let selected_path = app.selected_path.clone();
         let file_exists = selected_path.as_ref().is_some_and(|p| p.exists());
 
         ui.horizontal(|ui| {
-            let open = ui.add_enabled(file_exists, egui::Button::new("Open"));
+            let open = crate::theme::add_enabled(ui, file_exists, egui::Button::new("Open"));
             if open.clicked()
                 && let Some(path) = &selected_path
                 && let Err(e) = crate::file_actions::open_file(path)
@@ -71,7 +70,11 @@ pub fn show(app: &mut GlintApp, ui: &mut egui::Ui) {
                 );
             }
 
-            let reveal = ui.add_enabled(selected_path.is_some(), egui::Button::new("Open Folder"));
+            let reveal = crate::theme::add_enabled(
+                ui,
+                selected_path.is_some(),
+                egui::Button::new("Open Folder"),
+            );
             if reveal.clicked()
                 && let Some(path) = &selected_path
                 && let Err(e) = crate::file_actions::reveal_in_file_manager(path)
@@ -84,7 +87,11 @@ pub fn show(app: &mut GlintApp, ui: &mut egui::Ui) {
                 );
             }
 
-            let copy = ui.add_enabled(selected_path.is_some(), egui::Button::new("Copy Path"));
+            let copy = crate::theme::add_enabled(
+                ui,
+                selected_path.is_some(),
+                egui::Button::new("Copy Path"),
+            );
             if copy.clicked()
                 && let Some(path) = &selected_path
             {
@@ -100,17 +107,16 @@ pub fn show(app: &mut GlintApp, ui: &mut egui::Ui) {
             .auto_shrink([false, false])
             .show(ui, |ui| match &app.preview_model {
                 Some(_) => {
-                    let visuals = ui.visuals();
                     let cache_valid = app.preview_layout.as_ref().is_some_and(|cache| {
-                        cache.matches(app.preview_model_version, font_size, visuals)
+                        cache.matches(app.preview_model_version, font_size, palette)
                     });
                     if !cache_valid {
                         let model = app.preview_model.as_ref().expect("matched Some above");
-                        let job = to_layout_job(model, font_size as f32, visuals.clone());
+                        let job = to_layout_job(model, font_size as f32, palette);
                         app.preview_layout = Some(PreviewLayoutCache::new(
                             app.preview_model_version,
                             font_size,
-                            visuals,
+                            palette,
                             job,
                         ));
                     }
@@ -137,26 +143,26 @@ pub fn show(app: &mut GlintApp, ui: &mut egui::Ui) {
 
 /// Converts a [`PreviewModel`] into a single `LayoutJob`.
 ///
-/// Dim lines (headers, gaps) render gray and italic; content lines
-/// render monospace with warm-yellow backgrounds over match ranges
+/// Dim lines (headers, gaps) render in secondary text and italics; content
+/// lines render monospace with soft accent backgrounds over match ranges
 /// (byte offsets clamped to char boundaries).
-pub fn to_layout_job(model: &PreviewModel, font_size: f32, visuals: egui::Visuals) -> LayoutJob {
-    let mono = FontId::monospace(font_size);
+pub fn to_layout_job(model: &PreviewModel, font_size: f32, palette: Palette) -> LayoutJob {
+    let mono = egui::FontId::monospace(font_size);
     let normal = TextFormat {
         font_id: mono.clone(),
-        color: visuals.text_color(),
+        color: palette.text_primary,
         ..Default::default()
     };
     let dim = TextFormat {
         font_id: mono.clone(),
-        color: visuals.weak_text_color(),
+        color: palette.text_secondary,
         italics: true,
         ..Default::default()
     };
     let matched = TextFormat {
         font_id: mono.clone(),
-        color: visuals.text_color(),
-        background: MATCH_BACKGROUND,
+        color: palette.text_primary,
+        background: palette.accent_soft,
         ..Default::default()
     };
 
