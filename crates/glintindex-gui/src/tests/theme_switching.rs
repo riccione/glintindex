@@ -124,3 +124,28 @@ fn test_theme_change_via_settings_marks_reapply() {
         Some((Theme::Dark, app.service.config().clamped_font_size()))
     );
 }
+
+#[test]
+fn test_theme_widget_geometry_is_sharp() {
+    use crate::theme::metrics;
+
+    const { assert!(metrics::RADIUS_SHARP <= 2) };
+    const { assert!(metrics::RADIUS_SM <= 2) };
+    let ctx = test_context();
+    apply_theme(&ctx, Theme::Dark, 14);
+    let visuals = &ctx.style_of(egui::Theme::Dark).visuals;
+    for widget in [
+        &visuals.widgets.noninteractive,
+        &visuals.widgets.inactive,
+        &visuals.widgets.hovered,
+        &visuals.widgets.active,
+    ] {
+        assert!(
+            widget.corner_radius.nw <= 2,
+            "widget corner radius must stay sharp"
+        );
+        assert!(widget.corner_radius.ne <= 2);
+        assert!(widget.corner_radius.sw <= 2);
+        assert!(widget.corner_radius.se <= 2);
+    }
+}

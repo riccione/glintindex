@@ -3,7 +3,7 @@
 use eframe::egui::{self, RichText};
 
 use crate::app::{GlintApp, SettingsPage, View};
-use crate::theme::{Palette, metrics};
+use crate::theme::Palette;
 use crate::ui::components::{self, ButtonKind};
 use crate::ui::settings;
 
@@ -87,7 +87,7 @@ pub fn show(app: &mut GlintApp, ui: &mut egui::Ui) {
                             egui::Frame::new()
                                 .fill(p.destructive_hover_bg)
                                 .stroke(egui::Stroke::new(1.0, p.destructive_border))
-                                .corner_radius(egui::CornerRadius::same(metrics::RADIUS_SM))
+                                .corner_radius(egui::CornerRadius::ZERO)
                                 .inner_margin(egui::Margin::same(8))
                                 .show(ui, |ui| {
                                     ui.colored_label(p.error, error);

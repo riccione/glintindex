@@ -142,14 +142,10 @@ impl Palette {
 
 /// Shared geometry constants.
 pub mod metrics {
-    pub const SPACE_2: f32 = 8.0;
-    pub const SPACE_3: f32 = 12.0;
-    pub const SPACE_4: f32 = 16.0;
-    pub const RADIUS_SM: u8 = 6;
-    pub const RADIUS_MD: u8 = 8;
-    pub const RADIUS_LG: u8 = 12;
+    pub const BORDER_WIDTH: f32 = 1.0;
+    pub const RADIUS_SHARP: u8 = 2;
+    pub const RADIUS_SM: u8 = 2;
     pub const CONTROL_HEIGHT: f32 = 34.0;
-    pub const TOOLBAR_HEIGHT: f32 = 56.0;
 }
 
 /// Resolves `Theme::System` against the OS preference of the context.
@@ -199,25 +195,25 @@ fn configured_visuals(mode: Mode) -> egui::Visuals {
     w.noninteractive.weak_bg_fill = p.surface;
     w.noninteractive.bg_stroke = Stroke::new(1.0, p.border);
     w.noninteractive.fg_stroke = Stroke::new(1.0, p.text_primary);
-    w.noninteractive.corner_radius = egui::CornerRadius::same(metrics::RADIUS_MD);
+    w.noninteractive.corner_radius = egui::CornerRadius::same(metrics::RADIUS_SHARP);
 
     w.inactive.bg_fill = p.control_bg;
     w.inactive.weak_bg_fill = p.control_bg;
     w.inactive.bg_stroke = Stroke::new(1.0, p.border);
     w.inactive.fg_stroke = Stroke::new(1.0, p.text_primary);
-    w.inactive.corner_radius = egui::CornerRadius::same(metrics::RADIUS_SM);
+    w.inactive.corner_radius = egui::CornerRadius::same(metrics::RADIUS_SHARP);
 
     w.hovered.bg_fill = p.control_hover;
     w.hovered.weak_bg_fill = p.control_hover;
     w.hovered.bg_stroke = Stroke::new(1.0, p.border_strong);
     w.hovered.fg_stroke = Stroke::new(1.0, p.text_primary);
-    w.hovered.corner_radius = egui::CornerRadius::same(metrics::RADIUS_SM);
+    w.hovered.corner_radius = egui::CornerRadius::same(metrics::RADIUS_SHARP);
 
     w.active.bg_fill = p.control_active;
     w.active.weak_bg_fill = p.control_active;
     w.active.bg_stroke = Stroke::new(1.0, p.accent);
     w.active.fg_stroke = Stroke::new(1.0, p.text_primary);
-    w.active.corner_radius = egui::CornerRadius::same(metrics::RADIUS_SM);
+    w.active.corner_radius = egui::CornerRadius::same(metrics::RADIUS_SHARP);
 
     w.open.bg_fill = p.control_hover;
     w.open.weak_bg_fill = p.control_hover;

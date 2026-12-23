@@ -12,33 +12,13 @@ pub enum ButtonKind {
     Destructive,
 }
 
-/// Card frame using the active UI palette.
+/// Flat full-width section frame (no floating card border or rounding).
 pub fn card(ui: &egui::Ui) -> egui::Frame {
     let p = Palette::for_ui(ui);
     egui::Frame::new()
         .fill(p.surface)
-        .stroke(Stroke::new(1.0, p.border))
-        .corner_radius(egui::CornerRadius::same(metrics::RADIUS_LG))
-        .inner_margin(egui::Margin::same(metrics::SPACE_4 as i8))
-}
-
-pub fn toolbar_frame(ui: &egui::Ui) -> egui::Frame {
-    let p = Palette::for_ui(ui);
-    egui::Frame::new()
-        .fill(p.surface)
-        .inner_margin(egui::Margin::symmetric(
-            metrics::SPACE_4 as i8,
-            metrics::SPACE_2 as i8,
-        ))
-}
-
-pub fn recessed(ui: &egui::Ui) -> egui::Frame {
-    let p = Palette::for_ui(ui);
-    egui::Frame::new()
-        .fill(p.surface_recessed)
-        .stroke(Stroke::new(1.0, p.border))
-        .corner_radius(egui::CornerRadius::same(metrics::RADIUS_MD))
-        .inner_margin(egui::Margin::same(metrics::SPACE_3 as i8))
+        .corner_radius(egui::CornerRadius::ZERO)
+        .inner_margin(egui::Margin::symmetric(16, 14))
 }
 
 pub fn section_title(ui: &mut egui::Ui, title: &str, subtitle: Option<&str>) {
@@ -135,7 +115,7 @@ pub fn badge(ui: &mut egui::Ui, text: &str, kind: BadgeKind) -> egui::Response {
     egui::Frame::new()
         .fill(bg)
         .stroke(Stroke::new(1.0, fg.gamma_multiply(0.65)))
-        .corner_radius(egui::CornerRadius::same(99))
+        .corner_radius(egui::CornerRadius::same(metrics::RADIUS_SHARP))
         .inner_margin(egui::Margin::symmetric(8, 2))
         .show(ui, |ui| {
             ui.label(RichText::new(text).small().strong().color(fg));
@@ -188,11 +168,10 @@ pub fn list_row(ui: &mut egui::Ui, text: &str, selected: bool) -> egui::Response
     } else {
         egui::Color32::TRANSPARENT
     };
-    ui.painter()
-        .rect_filled(rect, egui::CornerRadius::same(metrics::RADIUS_SM), bg);
+    ui.painter().rect_filled(rect, egui::CornerRadius::ZERO, bg);
     if selected {
-        let bar = egui::Rect::from_min_size(rect.min, egui::vec2(3.0, rect.height()));
-        ui.painter().rect_filled(bar, 2.0, p.selection_bar);
+        let bar = egui::Rect::from_min_size(rect.min, egui::vec2(2.0, rect.height()));
+        ui.painter().rect_filled(bar, 0.0, p.selection_bar);
     }
     let text_color = if selected {
         p.text_primary
@@ -201,21 +180,25 @@ pub fn list_row(ui: &mut egui::Ui, text: &str, selected: bool) -> egui::Response
     };
     let clip = ui
         .painter()
-        .with_clip_rect(rect.shrink2(egui::vec2(10.0, 0.0)));
-    let galley = ui.painter().layout_no_wrap(
-        text.to_string(),
-        egui::FontId::proportional(ui.text_style_height(&egui::TextStyle::Body)),
-        text_color,
-    );
+        .with_clip_rect(rect.shrink2(egui::vec2(12.0, 0.0)));
+    let font_id = ui
+        .style()
+        .text_styles
+        .get(&egui::TextStyle::Body)
+        .cloned()
+        .unwrap_or_else(|| egui::FontId::proportional(14.0));
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), font_id, text_color);
     clip.galley(
-        egui::pos2(rect.left() + 10.0, rect.center().y - galley.size().y / 2.0),
+        egui::pos2(rect.left() + 12.0, rect.center().y - galley.size().y / 2.0),
         galley,
         text_color,
     );
     if response.has_focus() {
         ui.painter().rect_stroke(
             rect.shrink(1.0),
-            egui::CornerRadius::same(metrics::RADIUS_SM),
+            egui::CornerRadius::ZERO,
             Stroke::new(2.0, p.focus_ring),
             egui::StrokeKind::Inside,
         );
