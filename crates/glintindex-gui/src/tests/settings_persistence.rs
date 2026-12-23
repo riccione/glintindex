@@ -137,6 +137,20 @@ fn test_ignored_patterns_page_renders_validation_error() {
 }
 
 #[test]
+fn test_ignored_patterns_page_renders_long_patterns() {
+    let (mut app, _tmp) = setup_test_app();
+    let long_pattern = format!("{}_long_suffix", "nested_directory_pattern_".repeat(8));
+    app.service
+        .add_ignored_folder(long_pattern.clone())
+        .unwrap();
+    app.view = crate::app::View::Settings;
+    app.settings_page = crate::app::SettingsPage::IgnoredFolders;
+
+    run_ui(&mut app, 2);
+    assert!(app.service.ignored_folders().contains(&long_pattern));
+}
+
+#[test]
 fn test_config_survives_reload() {
     let (mut service, tmp) = setup_test_service();
     service.set_theme(Theme::Dark).unwrap();
@@ -160,6 +174,60 @@ fn test_settings_appearance_click_persists_theme() {
 
     run_ui(&mut app, 2);
     assert_eq!(app.service.config().theme, Theme::Dark);
+}
+
+#[test]
+fn test_indexed_folder_row_geometry_reserves_path_action_gap() {
+    use crate::ui::settings::{
+        INDEXED_ROW_PATH_ACTION_GAP, INDEXED_ROW_PATH_TRAILING_INSET, INDEXED_ROW_TAG_PATH_GAP,
+        ignored_row_metrics, indexed_row_metrics,
+    };
+
+    let (row_width, action_width, tag_width) = (700.0_f32, 180.0_f32, 64.0_f32);
+    let metrics = indexed_row_metrics(row_width, action_width, tag_width);
+
+    let path_left = tag_width + INDEXED_ROW_TAG_PATH_GAP;
+    let path_right = path_left + metrics.path_width;
+    let actions_left = row_width - action_width;
+    assert!(
+        path_right + INDEXED_ROW_PATH_ACTION_GAP <= actions_left + f32::EPSILON,
+        "path must leave a clear gap before the action cluster"
+    );
+    assert!(metrics.label_width >= 0.0);
+    assert!(
+        metrics.label_width <= metrics.path_width - INDEXED_ROW_PATH_TRAILING_INSET + f32::EPSILON
+    );
+    assert!(metrics.left_width <= row_width);
+
+    let ignored = ignored_row_metrics(700.0, 100.0);
+    let pattern_right = ignored.path_width;
+    let remove_left = 700.0 - 100.0;
+    assert!(
+        pattern_right + INDEXED_ROW_PATH_ACTION_GAP <= remove_left + f32::EPSILON,
+        "pattern must leave a clear gap before Remove"
+    );
+    assert!(ignored.label_width >= 0.0);
+}
+
+#[test]
+fn test_indexed_folders_page_renders_long_paths() {
+    let (mut app, tmp) = setup_test_app();
+    let long_folder = tmp
+        .path()
+        .join("a_really_long_folder_name_that_should_truncate_inside_the_indexed_folders_row");
+    std::fs::create_dir_all(&long_folder).unwrap();
+    app.service.add_folder(&long_folder).unwrap();
+    app.view = crate::app::View::Settings;
+    app.settings_page = crate::app::SettingsPage::IndexedFolders;
+
+    run_ui(&mut app, 2);
+    assert!(
+        app.service
+            .indexed_folders()
+            .iter()
+            .any(|folder| folder.path == long_folder),
+        "folder remains listed after rendering the row"
+    );
 }
 
 #[test]

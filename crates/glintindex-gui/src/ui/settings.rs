@@ -5,10 +5,15 @@
 
 use std::path::PathBuf;
 
-use eframe::egui::{self, Align, Layout, RichText};
+use eframe::egui::{
+    self, Align, Align2, CornerRadius, FocusDirection, FontId, Key, Layout, Modifiers,
+    PointerButton, RichText, Sense, Stroke, StrokeKind, TextStyle, WidgetInfo,
+};
 
 use crate::app::{GlintApp, IndexJob, SettingsPage, View};
 use crate::search::query_eligible;
+use crate::theme::Palette;
+use glintindex_core::Theme;
 
 /// Application version from Cargo.toml at compile time.
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -59,7 +64,9 @@ pub fn show(app: &mut GlintApp, ui: &mut egui::Ui) {
             }
         });
 
-    egui::CentralPanel::default().show(ui, |ui| {
+    let palette = Palette::of(ui);
+    let frame = egui::Frame::central_panel(ui.style()).fill(palette.app_bg);
+    egui::CentralPanel::default().frame(frame).show(ui, |ui| {
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             app.discard_font_size();
             app.leave_settings();
@@ -108,10 +115,9 @@ fn nav_panel_width(ui: &egui::Ui) -> f32 {
 
 /// No-wrap pixel width of `text` rendered with `font_id`.
 fn measure_label_width(ui: &egui::Ui, text: &str, font_id: &egui::FontId) -> f32 {
+    let color = Palette::of(ui).text_primary;
     ui.ctx()
-        .fonts_mut(|fonts| {
-            fonts.layout_no_wrap(text.to_owned(), font_id.clone(), egui::Color32::WHITE)
-        })
+        .fonts_mut(|fonts| fonts.layout_no_wrap(text.to_owned(), font_id.clone(), color))
         .size()
         .x
 }
@@ -136,13 +142,9 @@ fn toggle_switch(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
         response.mark_changed();
     }
 
-    let visuals = ui.visuals();
+    let palette = Palette::of(ui);
     let rounding = rect.height() / 2.0;
-    let track = if *on {
-        visuals.selection.bg_fill
-    } else {
-        visuals.faint_bg_color
-    };
+    let track = if *on { palette.accent } else { palette.border };
     ui.painter().rect_filled(rect, rounding, track);
 
     // Knob diameter is height-4; center travels width - height total.
@@ -150,9 +152,9 @@ fn toggle_switch(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
     let t = ui.ctx().animate_bool(response.id, *on);
     let cx = rect.left() + 2.0 + (rect.height() - 4.0) / 2.0 + t * travel.max(0.0);
     let knob_color = if *on {
-        egui::Color32::WHITE
+        palette.panel_bg
     } else {
-        visuals.strong_text_color()
+        palette.text_primary
     };
     ui.painter().circle_filled(
         egui::pos2(cx, rect.center().y),
@@ -206,20 +208,291 @@ fn general_page(app: &mut GlintApp, ui: &mut egui::Ui) {
 
 // ── Appearance ─────────────────────────────────────────────────
 
+const THEME_OPTIONS: [(Theme, &str); 3] = [
+    (Theme::System, "System"),
+    (Theme::Light, "Light"),
+    (Theme::Dark, "Dark"),
+];
+
+/// Index of `theme` in the theme selector.
+fn theme_index(theme: Theme) -> usize {
+    THEME_OPTIONS
+        .iter()
+        .position(|(candidate, _)| *candidate == theme)
+        .unwrap_or(0)
+}
+
+/// Steps through theme options, wrapping at both ends.
+pub(crate) fn step_theme(current: Theme, delta: i8) -> Theme {
+    let len = THEME_OPTIONS.len() as i8;
+    let next = (theme_index(current) as i8 + delta).rem_euclid(len) as usize;
+    THEME_OPTIONS[next].0
+}
+
+/// Whether the segmented theme control should fall back to a dropdown.
+pub(crate) fn use_theme_dropdown(required_width: f32, available_width: f32) -> bool {
+    required_width > available_width
+}
+
+/// Draws the theme selector, returning a newly selected theme.
+fn theme_selector(ui: &mut egui::Ui, current: Theme) -> Option<Theme> {
+    let palette = Palette::of(ui);
+    let font_id = ui
+        .style()
+        .text_styles
+        .get(&TextStyle::Body)
+        .cloned()
+        .unwrap_or_else(|| FontId::proportional(14.0));
+
+    let mut widest = 0.0_f32;
+    let mut tallest = 0.0_f32;
+    for (_, label) in THEME_OPTIONS {
+        let galley =
+            ui.painter()
+                .layout_no_wrap(label.to_owned(), font_id.clone(), palette.text_primary);
+        widest = widest.max(galley.size().x);
+        tallest = tallest.max(galley.size().y);
+    }
+
+    let segment_padding = 12.0;
+    let segment_width = (widest + segment_padding * 2.0).max(64.0);
+    let height = ui
+        .spacing()
+        .interact_size
+        .y
+        .max(tallest + ui.spacing().button_padding.y * 2.0);
+    let required_width = segment_width * THEME_OPTIONS.len() as f32;
+
+    if use_theme_dropdown(required_width, ui.available_width()) {
+        return theme_dropdown(ui, current);
+    }
+
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(required_width, height), Sense::click());
+
+    let focus_state_id = response.id.with("focus_visible");
+    let mut focus_visible = ui
+        .data(|data| data.get_temp::<bool>(focus_state_id))
+        .unwrap_or(false);
+    if response.gained_focus() {
+        focus_visible = response
+            .focused_via()
+            .is_some_and(|direction| direction != FocusDirection::None);
+    }
+    if response.lost_focus() {
+        focus_visible = false;
+    }
+
+    let mut displayed = current;
+    let mut selected = None;
+
+    if response.has_focus() {
+        let previous = ui.input_mut(|input| {
+            input.consume_key(Modifiers::NONE, Key::ArrowLeft)
+                || input.consume_key(Modifiers::NONE, Key::ArrowUp)
+        });
+        let next = ui.input_mut(|input| {
+            input.consume_key(Modifiers::NONE, Key::ArrowRight)
+                || input.consume_key(Modifiers::NONE, Key::ArrowDown)
+        });
+        let first = ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Home));
+        let last = ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::End));
+
+        if previous || next || first || last {
+            displayed = if first {
+                THEME_OPTIONS[0].0
+            } else if last {
+                THEME_OPTIONS[THEME_OPTIONS.len() - 1].0
+            } else if previous {
+                step_theme(displayed, -1)
+            } else {
+                step_theme(displayed, 1)
+            };
+            selected = Some(displayed);
+            focus_visible = true;
+        }
+    }
+
+    if response.clicked_by(PointerButton::Primary) {
+        if let Some(pointer) = response.interact_pointer_pos() {
+            let index = (((pointer.x - rect.left()) / segment_width).floor() as usize)
+                .min(THEME_OPTIONS.len() - 1);
+            displayed = THEME_OPTIONS[index].0;
+            selected = Some(displayed);
+        }
+        response.request_focus();
+        focus_visible = false;
+    }
+
+    if !response.has_focus() {
+        focus_visible = false;
+    }
+    ui.data_mut(|data| data.insert_temp(focus_state_id, focus_visible));
+
+    let selected_index = theme_index(displayed);
+    response.widget_info(|| {
+        WidgetInfo::selected(
+            egui::Role::RadioButton,
+            true,
+            true,
+            THEME_OPTIONS[selected_index].1,
+        )
+    });
+
+    let hovered_index = response.hover_pos().map(|pointer| {
+        (((pointer.x - rect.left()) / segment_width).floor() as usize).min(THEME_OPTIONS.len() - 1)
+    });
+    let painter = ui.painter();
+    let outer_radius = CornerRadius::same(2);
+
+    for (index, (theme, label)) in THEME_OPTIONS.iter().enumerate() {
+        let segment_rect = egui::Rect::from_min_max(
+            egui::pos2(rect.left() + segment_width * index as f32, rect.top()),
+            egui::pos2(
+                rect.left() + segment_width * (index + 1) as f32,
+                rect.bottom(),
+            ),
+        );
+        let radius = segment_radius(index, outer_radius);
+        let is_selected = *theme == displayed;
+        painter.rect_filled(segment_rect, radius, palette.panel_bg);
+        if is_selected {
+            painter.rect_filled(segment_rect, radius, palette.accent_soft);
+        } else if hovered_index == Some(index) {
+            painter.rect_filled(segment_rect, radius, palette.input_bg);
+        }
+
+        let text_color = if is_selected || hovered_index == Some(index) {
+            palette.text_primary
+        } else {
+            palette.text_secondary
+        };
+        painter.text(
+            segment_rect.center(),
+            Align2::CENTER_CENTER,
+            *label,
+            font_id.clone(),
+            text_color,
+        );
+    }
+
+    painter.rect_stroke(
+        rect,
+        outer_radius,
+        Stroke::new(1.0, palette.border),
+        StrokeKind::Inside,
+    );
+    for index in 1..THEME_OPTIONS.len() {
+        let x = rect.left() + segment_width * index as f32;
+        painter.rect_filled(
+            egui::Rect::from_min_max(
+                egui::pos2(x - 0.5, rect.top() + 1.0),
+                egui::pos2(x + 0.5, rect.bottom() - 1.0),
+            ),
+            0.0,
+            palette.border,
+        );
+    }
+
+    let selected_rect = segment_rect(rect, selected_index, segment_width);
+    let selected_radius = segment_radius(selected_index, outer_radius);
+    painter.rect_stroke(
+        selected_rect,
+        selected_radius,
+        Stroke::new(1.0, palette.accent),
+        StrokeKind::Inside,
+    );
+
+    if response.has_focus() && focus_visible {
+        painter.rect_stroke(
+            selected_rect.expand(2.0),
+            selected_radius,
+            Stroke::new(2.0, palette.accent),
+            StrokeKind::Middle,
+        );
+    }
+
+    selected
+}
+
+fn segment_rect(rect: egui::Rect, index: usize, segment_width: f32) -> egui::Rect {
+    egui::Rect::from_min_max(
+        egui::pos2(rect.left() + segment_width * index as f32, rect.top()),
+        egui::pos2(
+            rect.left() + segment_width * (index + 1) as f32,
+            rect.bottom(),
+        ),
+    )
+}
+
+fn segment_radius(index: usize, outer: CornerRadius) -> CornerRadius {
+    match index {
+        0 => CornerRadius {
+            nw: outer.nw,
+            sw: outer.sw,
+            ..CornerRadius::ZERO
+        },
+        _ if index == THEME_OPTIONS.len() - 1 => CornerRadius {
+            ne: outer.ne,
+            se: outer.se,
+            ..CornerRadius::ZERO
+        },
+        _ => CornerRadius::ZERO,
+    }
+}
+
+/// Narrow-width fallback for the theme selector.
+fn theme_dropdown(ui: &mut egui::Ui, current: Theme) -> Option<Theme> {
+    let palette = Palette::of(ui);
+    let mut choice = current;
+    let mut selected = None;
+
+    ui.scope(|ui| {
+        let visuals = &mut ui.style_mut().visuals;
+        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, palette.border);
+        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, palette.accent);
+        visuals.widgets.active.bg_stroke = Stroke::new(2.0, palette.accent);
+        visuals.widgets.open.bg_stroke = Stroke::new(1.0, palette.border);
+        for widget in [
+            &mut visuals.widgets.inactive,
+            &mut visuals.widgets.hovered,
+            &mut visuals.widgets.active,
+            &mut visuals.widgets.open,
+        ] {
+            widget.corner_radius = CornerRadius::same(2);
+        }
+
+        egui::ComboBox::from_id_salt("theme_selector")
+            .selected_text(
+                RichText::new(THEME_OPTIONS[theme_index(current)].1).text_style(TextStyle::Body),
+            )
+            .show_ui(ui, |ui| {
+                for (theme, label) in THEME_OPTIONS {
+                    if ui
+                        .selectable_value(
+                            &mut choice,
+                            theme,
+                            RichText::new(label).text_style(TextStyle::Body),
+                        )
+                        .clicked()
+                    {
+                        selected = Some(theme);
+                    }
+                }
+            });
+    });
+
+    selected
+}
+
 fn appearance_page(app: &mut GlintApp, ui: &mut egui::Ui) {
     page_header(ui, "Appearance");
 
     ui.label(RichText::new("Theme").strong());
     let current = app.service.config().theme;
-    for (theme, label) in [
-        (glintindex_core::Theme::System, "System"),
-        (glintindex_core::Theme::Light, "Light"),
-        (glintindex_core::Theme::Dark, "Dark"),
-    ] {
-        if ui.selectable_label(current == theme, label).clicked() {
-            let _ = app.service.set_theme(theme);
-            app.applied_theme = None;
-        }
+    if let Some(theme) = theme_selector(ui, current) {
+        let _ = app.service.set_theme(theme);
+        app.applied_theme = None;
     }
 
     ui.add_space(8.0);
@@ -229,10 +502,13 @@ fn appearance_page(app: &mut GlintApp, ui: &mut egui::Ui) {
     ui.label(RichText::new("Font Size").strong());
     let current = app.service.config().clamped_font_size() as i32;
     let mut size = app.font_size_draft.unwrap_or(current);
-    let slider = ui.add(
-        egui::Slider::new(&mut size, FONT_SIZE_MIN..=FONT_SIZE_MAX)
-            .text("Application font size (8–32)"),
-    );
+    let slider = crate::theme::slider_scope(ui, |ui| {
+        ui.add(
+            egui::Slider::new(&mut size, FONT_SIZE_MIN..=FONT_SIZE_MAX)
+                .text("Application font size (8–32)")
+                .trailing_fill(true),
+        )
+    });
     if slider.changed() {
         // Stage only: the slider and value box show the draft live,
         // but the font is applied on release / Enter / click-outside.
@@ -254,10 +530,61 @@ fn appearance_page(app: &mut GlintApp, ui: &mut egui::Ui) {
 
 // ── Indexed Folders ────────────────────────────────────────────
 
+pub(crate) const INDEXED_ROW_PATH_ACTION_GAP: f32 = 16.0;
+pub(crate) const INDEXED_ROW_TAG_PATH_GAP: f32 = 8.0;
+pub(crate) const INDEXED_ROW_ACTION_GAP: f32 = 8.0;
+pub(crate) const INDEXED_ROW_PATH_TRAILING_INSET: f32 = 2.0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ListRowMetrics {
+    pub(crate) left_width: f32,
+    pub(crate) path_width: f32,
+    pub(crate) label_width: f32,
+}
+
+/// Computes the horizontal regions of a settings list row, keeping an
+/// explicit clearance between content and the right-aligned actions.
+pub(crate) fn list_row_metrics(
+    row_width: f32,
+    action_width: f32,
+    leading_width: f32,
+    leading_gap: f32,
+) -> ListRowMetrics {
+    let left_width = (row_width - action_width - INDEXED_ROW_PATH_ACTION_GAP).max(0.0);
+    let path_width = (left_width - leading_width - leading_gap).max(0.0);
+    let label_width = (path_width - INDEXED_ROW_PATH_TRAILING_INSET).max(0.0);
+    ListRowMetrics {
+        left_width,
+        path_width,
+        label_width,
+    }
+}
+
+/// Computes the horizontal regions of an indexed-folder row.
+pub(crate) fn indexed_row_metrics(
+    row_width: f32,
+    action_width: f32,
+    tag_width: f32,
+) -> ListRowMetrics {
+    list_row_metrics(row_width, action_width, tag_width, INDEXED_ROW_TAG_PATH_GAP)
+}
+
+/// Computes the horizontal regions of an ignored-pattern row.
+pub(crate) fn ignored_row_metrics(row_width: f32, action_width: f32) -> ListRowMetrics {
+    list_row_metrics(row_width, action_width, 0.0, 0.0)
+}
+
 fn indexed_folders_page(app: &mut GlintApp, ui: &mut egui::Ui) {
     page_header(ui, "Indexed Folders");
+    let palette = Palette::of(ui);
 
-    if ui.button("Add Folder…").clicked()
+    if crate::theme::outlined_button(
+        ui,
+        "Add Folder…",
+        crate::theme::OutlinedButtonKind::Neutral,
+        None,
+    )
+    .clicked()
         && let Some(path) = rfd::FileDialog::new()
             .set_title("Select Folder to Index")
             .pick_folder()
@@ -285,43 +612,198 @@ fn indexed_folders_page(app: &mut GlintApp, ui: &mut egui::Ui) {
         return;
     }
 
-    for (path, enabled) in folders {
-        ui.horizontal(|ui| {
-            let badge = if enabled { "Enabled" } else { "Disabled" };
-            let badge_color = if enabled {
-                ui.visuals().selection.bg_fill
-            } else {
-                ui.visuals().error_fg_color
-            };
-            ui.label(RichText::new(badge).color(badge_color).small());
-            ui.add(
-                egui::Label::new(path.display().to_string())
-                    .selectable(true)
-                    .truncate(),
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+        for (path, enabled) in folders {
+            let path_display = path.display().to_string();
+            let row_width = ui.available_width();
+            let toggle_width = outlined_action_width(ui, "Disable", palette)
+                .max(outlined_action_width(ui, "Enable", palette));
+            let remove_width = outlined_action_width(ui, "Remove", palette);
+            let action_width = toggle_width + INDEXED_ROW_ACTION_GAP + remove_width;
+            let (tag_width, tag_height) = status_tag_size(ui, palette);
+            let metrics = indexed_row_metrics(row_width, action_width, tag_width);
+            let row_height = ui
+                .spacing()
+                .interact_size
+                .y
+                .max(ui.text_style_height(&TextStyle::Monospace))
+                .max(tag_height)
+                + 12.0;
+
+            let row = ui.allocate_ui_with_layout(
+                egui::vec2(row_width, row_height),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(metrics.left_width, row_height),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            status_tag(ui, enabled, tag_width, tag_height, palette);
+                            ui.add_space(INDEXED_ROW_TAG_PATH_GAP);
+
+                            if metrics.path_width > 0.0 {
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(metrics.path_width, row_height),
+                                    Layout::left_to_right(Align::Center),
+                                    |ui| {
+                                        let clip_rect = ui.max_rect();
+                                        ui.set_clip_rect(clip_rect);
+                                        ui.add_sized(
+                                            [metrics.label_width, row_height],
+                                            egui::Label::new(
+                                                RichText::new(path_display.clone())
+                                                    .text_style(TextStyle::Monospace)
+                                                    .color(palette.text_primary),
+                                            )
+                                            .truncate()
+                                            .selectable(true),
+                                        )
+                                        .on_hover_text(path_display.clone());
+                                    },
+                                );
+                            }
+                        },
+                    );
+
+                    ui.add_space(INDEXED_ROW_PATH_ACTION_GAP);
+
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(action_width, row_height),
+                        Layout::right_to_left(Align::Center),
+                        |ui| {
+                            if crate::theme::outlined_button(
+                                ui,
+                                "Remove",
+                                crate::theme::OutlinedButtonKind::Destructive,
+                                Some(remove_width),
+                            )
+                            .clicked()
+                            {
+                                let _ = app.service.remove_folder(&path);
+                            }
+
+                            ui.add_space(INDEXED_ROW_ACTION_GAP);
+
+                            let toggle_label = if enabled { "Disable" } else { "Enable" };
+                            if crate::theme::outlined_button(
+                                ui,
+                                toggle_label,
+                                crate::theme::OutlinedButtonKind::Neutral,
+                                Some(toggle_width),
+                            )
+                            .clicked()
+                            {
+                                let _ = if enabled {
+                                    app.service.disable_folder(&path)
+                                } else {
+                                    app.service.enable_folder(&path)
+                                };
+                            }
+                        },
+                    );
+                },
             );
 
-            let toggle_label = if enabled { "Disable" } else { "Enable" };
-            if ui.button(toggle_label).clicked() {
-                let _ = if enabled {
-                    app.service.disable_folder(&path)
-                } else {
-                    app.service.enable_folder(&path)
-                };
-            }
-            if ui.button("Remove").clicked() {
-                let _ = app.service.remove_folder(&path);
-            }
-        });
-    }
+            let rect = row.response.rect;
+            ui.painter().rect_filled(
+                egui::Rect::from_min_max(
+                    egui::pos2(rect.left(), rect.bottom() - 1.0),
+                    egui::pos2(rect.right(), rect.bottom()),
+                ),
+                0.0,
+                palette.border,
+            );
+        }
+    });
 
     ui.add_space(8.0);
     ui.weak("Changes are saved immediately.");
+}
+
+/// Width needed for an outlined action button to keep its label on one line.
+fn outlined_action_width(ui: &egui::Ui, label: &str, palette: Palette) -> f32 {
+    let font = ui
+        .style()
+        .text_styles
+        .get(&TextStyle::Button)
+        .cloned()
+        .unwrap_or_else(|| FontId::proportional(13.0));
+    let text_width = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, palette.text_primary)
+        .size()
+        .x;
+    text_width + ui.spacing().button_padding.x * 2.0 + 4.0
+}
+
+/// Fixed dimensions for the enabled/disabled status tag.
+fn status_tag_size(ui: &egui::Ui, palette: Palette) -> (f32, f32) {
+    let font = ui
+        .style()
+        .text_styles
+        .get(&TextStyle::Small)
+        .cloned()
+        .unwrap_or_else(|| FontId::proportional(12.0));
+    let width = ["Enabled", "Disabled"]
+        .into_iter()
+        .map(|label| {
+            ui.painter()
+                .layout_no_wrap(label.to_owned(), font.clone(), palette.text_primary)
+                .size()
+                .x
+        })
+        .fold(0.0_f32, f32::max)
+        + 12.0;
+    let height = ui.text_style_height(&TextStyle::Small) + 4.0;
+    (width, height)
+}
+
+/// Draws the compact status tag shown at the start of a folder row.
+fn status_tag(ui: &mut egui::Ui, enabled: bool, width: f32, height: f32, palette: Palette) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), Sense::hover());
+    let (label, fill, border, text_color) = if enabled {
+        (
+            "Enabled",
+            palette.accent_soft,
+            palette.accent,
+            palette.text_primary,
+        )
+    } else {
+        (
+            "Disabled",
+            palette.input_bg,
+            palette.border,
+            palette.text_secondary,
+        )
+    };
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(1),
+        fill,
+        Stroke::new(1.0, border),
+        StrokeKind::Inside,
+    );
+    let font = ui
+        .style()
+        .text_styles
+        .get(&TextStyle::Small)
+        .cloned()
+        .unwrap_or_else(|| FontId::proportional(12.0));
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        font,
+        text_color,
+    );
 }
 
 // ── Ignored Patterns ───────────────────────────────────────────
 
 fn ignored_folders_page(app: &mut GlintApp, ui: &mut egui::Ui) {
     page_header(ui, "Ignored Patterns");
+    let palette = Palette::of(ui);
 
     ui.weak(
         "Exclude files or directories by name at any depth. Wildcards are supported: \
@@ -332,12 +814,19 @@ fn ignored_folders_page(app: &mut GlintApp, ui: &mut egui::Ui) {
 
     let mut submit = false;
     ui.horizontal(|ui| {
-        let response = ui.add(
-            egui::TextEdit::singleline(&mut app.ignored_pattern_draft)
-                .hint_text("Name or wildcard pattern, e.g. .*"),
+        let response = crate::theme::outlined_text_input(
+            ui,
+            &mut app.ignored_pattern_draft,
+            "Name or wildcard pattern, e.g. .*",
         );
         submit |= response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        submit |= ui.button("Add").clicked();
+        submit |= crate::theme::outlined_button(
+            ui,
+            "Add",
+            crate::theme::OutlinedButtonKind::Neutral,
+            None,
+        )
+        .clicked();
     });
     if submit {
         let input = app.ignored_pattern_draft.trim().to_string();
@@ -365,17 +854,86 @@ fn ignored_folders_page(app: &mut GlintApp, ui: &mut egui::Ui) {
         return;
     }
 
-    for name in names {
-        ui.horizontal(|ui| {
-            ui.label(&name);
-            if ui.small_button("Remove").clicked() {
-                match app.service.remove_ignored_folder(&name) {
-                    Ok(()) => app.ignored_pattern_error = None,
-                    Err(err) => app.ignored_pattern_error = Some(err.to_string()),
-                }
-            }
-        });
-    }
+    let remove_width = outlined_action_width(ui, "Remove", palette);
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+        for name in names {
+            let row_width = ui.available_width();
+            let metrics = ignored_row_metrics(row_width, remove_width);
+            let row_height = ui
+                .spacing()
+                .interact_size
+                .y
+                .max(ui.text_style_height(&TextStyle::Monospace))
+                + 12.0;
+
+            let row = ui.allocate_ui_with_layout(
+                egui::vec2(row_width, row_height),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(metrics.left_width, row_height),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            if metrics.path_width > 0.0 {
+                                ui.allocate_ui_with_layout(
+                                    egui::vec2(metrics.path_width, row_height),
+                                    Layout::left_to_right(Align::Center),
+                                    |ui| {
+                                        let clip_rect = ui.max_rect();
+                                        ui.set_clip_rect(clip_rect);
+                                        ui.add_sized(
+                                            [metrics.label_width, row_height],
+                                            egui::Label::new(
+                                                RichText::new(name.clone())
+                                                    .text_style(TextStyle::Monospace)
+                                                    .color(palette.text_primary),
+                                            )
+                                            .truncate()
+                                            .selectable(true),
+                                        )
+                                        .on_hover_text(name.clone());
+                                    },
+                                );
+                            }
+                        },
+                    );
+
+                    ui.add_space(INDEXED_ROW_PATH_ACTION_GAP);
+
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(remove_width, row_height),
+                        Layout::right_to_left(Align::Center),
+                        |ui| {
+                            if crate::theme::outlined_button(
+                                ui,
+                                "Remove",
+                                crate::theme::OutlinedButtonKind::Destructive,
+                                Some(remove_width),
+                            )
+                            .clicked()
+                            {
+                                match app.service.remove_ignored_folder(&name) {
+                                    Ok(()) => app.ignored_pattern_error = None,
+                                    Err(err) => app.ignored_pattern_error = Some(err.to_string()),
+                                }
+                            }
+                        },
+                    );
+                },
+            );
+
+            let rect = row.response.rect;
+            ui.painter().rect_filled(
+                egui::Rect::from_min_max(
+                    egui::pos2(rect.left(), rect.bottom() - 1.0),
+                    egui::pos2(rect.right(), rect.bottom()),
+                ),
+                0.0,
+                palette.border,
+            );
+        }
+    });
 
     ui.add_space(8.0);
     ui.weak("Changes are saved immediately and apply on the next index scan.");
@@ -405,10 +963,7 @@ fn file_formats_page(app: &mut GlintApp, ui: &mut egui::Ui) {
             }
         }
         let can_index = app.service.has_enabled_folders() && !app.service.is_indexing();
-        if ui
-            .add_enabled(can_index, egui::Button::new("Re-index Now"))
-            .clicked()
-        {
+        if crate::theme::add_enabled(ui, can_index, egui::Button::new("Re-index Now")).clicked() {
             app.start_index_job(IndexJob::IndexAll);
         }
         if app.service.is_indexing() {
@@ -421,10 +976,8 @@ fn file_formats_page(app: &mut GlintApp, ui: &mut egui::Ui) {
     ui.label(RichText::new("Add custom format").strong());
     let mut submit = false;
     ui.horizontal(|ui| {
-        let response = ui.add(
-            egui::TextEdit::singleline(&mut app.format_extension_draft)
-                .hint_text("Extension, e.g. tex"),
-        );
+        let response =
+            crate::theme::text_input(ui, &mut app.format_extension_draft, "Extension, e.g. tex");
         submit |= response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         submit |= ui.button("Add").clicked();
     });
@@ -463,7 +1016,7 @@ fn file_formats_page(app: &mut GlintApp, ui: &mut egui::Ui) {
         for extension in custom {
             ui.horizontal(|ui| {
                 ui.label(format!("{extension}  (custom, plain text)"));
-                if ui.small_button("Remove").clicked() {
+                if crate::theme::destructive_hover_small_button(ui, "Remove").clicked() {
                     match app.service.remove_indexed_extension(extension) {
                         Ok(()) => app.format_error = None,
                         Err(err) => app.format_error = Some(err.to_string()),
@@ -487,7 +1040,7 @@ fn file_formats_page(app: &mut GlintApp, ui: &mut egui::Ui) {
         .show(ui, |ui| {
             for (index, extension) in supported.iter().enumerate() {
                 let mut checked = enabled.iter().any(|ext| ext == extension);
-                if ui.checkbox(&mut checked, extension).changed() {
+                if crate::theme::checkbox(ui, &mut checked, extension).changed() {
                     toggle = Some((extension.clone(), checked));
                 }
                 if (index + 1) % 4 == 0 {
@@ -511,10 +1064,13 @@ fn file_formats_page(app: &mut GlintApp, ui: &mut egui::Ui) {
     ui.label(RichText::new("Image metadata").strong());
     let available = glintindex_core::image_metadata_available();
     let mut extract = app.service.extract_image_metadata();
-    let checkbox = ui.add_enabled(
-        available,
-        egui::Checkbox::new(&mut extract, "Extract EXIF metadata from images"),
-    );
+    let checkbox = if available {
+        crate::theme::checkbox(ui, &mut extract, "Extract EXIF metadata from images")
+    } else {
+        crate::theme::disabled_scope(ui, |ui| {
+            ui.checkbox(&mut extract, "Extract EXIF metadata from images")
+        })
+    };
     if checkbox.changed() {
         match app.service.set_extract_image_metadata(extract) {
             Ok(()) => app.format_error = None,
@@ -541,32 +1097,20 @@ fn index_page(app: &mut GlintApp, ui: &mut egui::Ui) {
     page_header(ui, "Index");
 
     let mut auto = app.service.config().index_on_startup;
-    if ui
-        .checkbox(&mut auto, "Index automatically at startup")
-        .changed()
-    {
+    if crate::theme::checkbox(ui, &mut auto, "Index automatically at startup").changed() {
         let _ = app.service.set_index_on_startup(auto);
     }
 
     ui.add_space(8.0);
     let busy = app.service.is_indexing() || app.progress_active;
     ui.horizontal(|ui| {
-        if ui
-            .add_enabled(!busy, egui::Button::new("Index All"))
-            .clicked()
-        {
+        if crate::theme::add_enabled(ui, !busy, egui::Button::new("Index All")).clicked() {
             app.start_index_job(IndexJob::IndexAll);
         }
-        if ui
-            .add_enabled(!busy, egui::Button::new("Rebuild Index"))
-            .clicked()
-        {
+        if crate::theme::add_enabled(ui, !busy, egui::Button::new("Rebuild Index")).clicked() {
             app.start_index_job(IndexJob::Rebuild);
         }
-        if ui
-            .add_enabled(!busy, egui::Button::new("Clear Index"))
-            .clicked()
-        {
+        if crate::theme::add_enabled(ui, !busy, egui::Button::new("Clear Index")).clicked() {
             app.start_index_job(IndexJob::Clear);
         }
     });
