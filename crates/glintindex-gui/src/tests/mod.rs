@@ -73,6 +73,23 @@ pub fn test_context() -> egui::Context {
 ///
 /// Selecting a result is asynchronous; tests that assert on the
 /// finished model must wait for the worker response first.
+/// Drains background statistics until no refresh is pending.
+pub fn wait_for_statistics(app: &mut GlintApp) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        app.drain_statistics_channel();
+        if !app.statistics_loading {
+            break;
+        }
+        if std::time::Instant::now() >= deadline {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
+/// Drains the background preview channel until the current selection's
+/// model arrives (or a 2 s timeout elapses).
 pub fn wait_for_preview(app: &mut GlintApp) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     loop {

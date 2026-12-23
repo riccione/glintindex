@@ -549,14 +549,24 @@ fn index_page(app: &mut GlintApp, ui: &mut egui::Ui) {
     }
 
     ui.add_space(8.0);
+    let busy = app.service.is_indexing() || app.progress_active;
     ui.horizontal(|ui| {
-        if ui.button("Index All").clicked() {
+        if ui
+            .add_enabled(!busy, egui::Button::new("Index All"))
+            .clicked()
+        {
             app.start_index_job(IndexJob::IndexAll);
         }
-        if ui.button("Rebuild Index").clicked() {
+        if ui
+            .add_enabled(!busy, egui::Button::new("Rebuild Index"))
+            .clicked()
+        {
             app.start_index_job(IndexJob::Rebuild);
         }
-        if ui.button("Clear Index").clicked() {
+        if ui
+            .add_enabled(!busy, egui::Button::new("Clear Index"))
+            .clicked()
+        {
             app.start_index_job(IndexJob::Clear);
         }
     });
@@ -583,10 +593,14 @@ fn index_page(app: &mut GlintApp, ui: &mut egui::Ui) {
         if ui.small_button("Refresh").clicked() {
             refresh = true;
         }
+        if refresh {
+            app.refresh_statistics();
+        }
+        if app.statistics_loading {
+            ui.spinner();
+            ui.weak("Refreshing…");
+        }
     });
-    if refresh {
-        app.refresh_statistics();
-    }
     ui.add_space(4.0);
 
     let Some(stats) = &app.statistics else {

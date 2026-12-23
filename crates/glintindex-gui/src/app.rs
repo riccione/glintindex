@@ -78,6 +78,8 @@ pub enum PollKind {
     EmptyIndex,
     /// Index-management page job: feeds the stats panel.
     IndexPage,
+    /// Background clear-index job.
+    Clear,
 }
 
 /// The eframe application.
@@ -136,6 +138,17 @@ pub struct GlintApp {
     pub progress_active: bool,
     pub last_job_progress: Option<glintindex_core::tasks::Progress>,
     pub statistics: Option<glintindex_core::ApplicationStatistics>,
+    /// Background statistics result channel (never locks on the UI thread).
+    pub statistics_rx:
+        Option<mpsc::Receiver<(u64, Result<glintindex_core::ApplicationStatistics, String>)>>,
+    pub statistics_tx:
+        Option<mpsc::Sender<(u64, Result<glintindex_core::ApplicationStatistics, String>)>>,
+    /// Latest statistics request id; older worker results are ignored.
+    pub statistics_request_id: u64,
+    /// Whether a statistics worker is currently waiting/running.
+    pub statistics_inflight: bool,
+    /// Whether a refresh has been requested and not yet applied.
+    pub statistics_loading: bool,
     /// Empty-state first-index in progress (buttons disabled).
     pub empty_indexing: bool,
     pub empty_error: Option<String>,
@@ -186,6 +199,8 @@ impl GlintApp {
         let statistics = service.statistics().ok();
         let (search_tx, search_rx) = mpsc::channel::<(u64, glintindex_core::SearchResponse)>();
         let (preview_tx, preview_rx) = mpsc::channel::<(u64, PreviewModel)>();
+        let (statistics_tx, statistics_rx) =
+            mpsc::channel::<(u64, Result<glintindex_core::ApplicationStatistics, String>)>();
 
         let view = if service.has_enabled_folders() {
             View::Main
@@ -233,6 +248,11 @@ impl GlintApp {
             progress_active: false,
             last_job_progress: None,
             statistics,
+            statistics_rx: Some(statistics_rx),
+            statistics_tx: Some(statistics_tx),
+            statistics_request_id: 0,
+            statistics_inflight: false,
+            statistics_loading: false,
             empty_indexing: false,
             empty_error: None,
             format_extension_draft: String::new(),
@@ -277,7 +297,9 @@ impl GlintApp {
         self.sync_theme(&ctx);
         self.drain_search_channel();
         self.drain_preview_channel();
+        self.drain_statistics_channel();
         self.poll_indexing(&ctx);
+        self.start_statistics_worker_if_ready();
         self.handle_debounce(&ctx);
 
         if self.view == View::Settings {
@@ -362,11 +384,12 @@ impl GlintApp {
                 ctx.request_repaint_after(INDEX_POLL);
             }
             Outcome::Completed(progress) => {
-                if let Some(p) = progress {
+                if kind != PollKind::Clear
+                    && let Some(p) = progress
+                {
                     self.last_job_progress = Some(p);
                 }
                 self.progress_active = false;
-                self.statistics = self.service.statistics().ok();
                 match kind {
                     PollKind::Startup => self.status = "Indexing completed".to_string(),
                     PollKind::EmptyIndex => {
@@ -378,8 +401,10 @@ impl GlintApp {
                         };
                     }
                     PollKind::IndexPage => {}
+                    PollKind::Clear => self.status = "Index cleared".to_string(),
                 }
                 self.poll = None;
+                self.refresh_statistics();
             }
             Outcome::Failed(msg) => {
                 self.progress_active = false;
@@ -522,9 +547,67 @@ impl GlintApp {
         }
     }
 
-    /// Refreshes cached application statistics from the current index.
+    /// Requests fresh application statistics without blocking the UI.
+    ///
+    /// While indexing owns the index mutex, the request is deferred until
+    /// the job completes; cached statistics remain visible in the meantime.
     pub fn refresh_statistics(&mut self) {
-        self.statistics = self.service.statistics().ok();
+        self.statistics_request_id = self.statistics_request_id.wrapping_add(1);
+        self.statistics_loading = true;
+        self.start_statistics_worker_if_ready();
+    }
+
+    fn start_statistics_worker_if_ready(&mut self) {
+        if !self.statistics_loading || self.statistics_inflight || self.service.is_indexing() {
+            return;
+        }
+        let Some(tx) = self.statistics_tx.clone() else {
+            self.statistics_loading = false;
+            return;
+        };
+        self.statistics_inflight = true;
+        crate::stats_job::spawn_statistics(
+            self.statistics_request_id,
+            self.service.index_service_handle(),
+            self.service.config().indexed_folders.len() as u64,
+            self.frame_ctx.clone(),
+            tx,
+        );
+    }
+
+    /// Applies the newest statistics worker result; stale results trigger
+    /// a fresh request for the latest generation.
+    pub(crate) fn drain_statistics_channel(&mut self) {
+        let Some(rx) = &self.statistics_rx else {
+            return;
+        };
+        let mut newest: Option<(u64, Result<glintindex_core::ApplicationStatistics, String>)> =
+            None;
+        while let Ok(message) = rx.try_recv() {
+            match &newest {
+                Some((id, _)) if message.0 <= *id => {}
+                _ => newest = Some(message),
+            }
+        }
+        let Some((request_id, result)) = newest else {
+            return;
+        };
+        self.statistics_inflight = false;
+        if request_id != self.statistics_request_id {
+            self.start_statistics_worker_if_ready();
+            return;
+        }
+        self.statistics_loading = false;
+        match result {
+            Ok(stats) => self.statistics = Some(stats),
+            Err(error) => {
+                tracing::warn!(
+                    target: "glintindex::gui",
+                    error = %error,
+                    "failed to refresh application statistics"
+                );
+            }
+        }
     }
 
     /// Starts a job from the index-management page.
@@ -532,17 +615,15 @@ impl GlintApp {
         let result = match kind {
             IndexJob::IndexAll => self.service.start_indexing().map(|_| ()),
             IndexJob::Rebuild => self.service.start_rebuild().map(|_| ()),
-            IndexJob::Clear => self.service.clear_index(),
+            IndexJob::Clear => self.service.start_clear().map(|_| ()),
         };
         match result {
             Ok(_) => {
                 self.progress_active = true;
-                if matches!(kind, IndexJob::Clear) {
-                    self.progress_active = false;
-                    self.statistics = self.service.statistics().ok();
-                } else {
-                    self.poll = Some(PollKind::IndexPage);
-                }
+                self.poll = Some(match kind {
+                    IndexJob::Clear => PollKind::Clear,
+                    IndexJob::IndexAll | IndexJob::Rebuild => PollKind::IndexPage,
+                });
             }
             Err(e) => {
                 self.status = format!("Operation failed: {e}");
