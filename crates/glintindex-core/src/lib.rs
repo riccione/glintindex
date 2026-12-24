@@ -25,8 +25,9 @@ pub use index::{IndexService, IndexStatistics};
 pub use model::{Document, IndexedFolder, SearchQuery, SearchResponse, SearchResult};
 pub use parser::{DocumentMetadata, DocumentParser, ParseResult, ParserRegistry, PlainTextParser};
 pub use preview::{
-    Encoding, EncodingResult, HighlightedMatch, LoadConfig, LoadResult, PreviewConfig, PreviewLine,
-    PreviewOutput, PreviewService, Style, SyntaxHighlighter, bounded_preview_slice,
+    Encoding, EncodingResult, HighlightedMatch, ImagePreview, ImagePreviewError, LoadConfig,
+    LoadResult, PreviewConfig, PreviewLine, PreviewOutput, PreviewService, Style,
+    SyntaxHighlighter, bounded_preview_slice, is_image_path, is_supported_path,
 };
 pub use scanner::{FilesystemScanner, NoopReporter, ProgressReporter, ScannerStatistics};
 pub use tasks::{JobId, JobState, JobStatus, JobType, Progress, TaskManager};

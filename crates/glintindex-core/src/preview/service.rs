@@ -32,6 +32,12 @@ pub struct PreviewConfig {
     /// with an ellipsis so renderers bound their layout work — a single
     /// minified line can otherwise be megabytes wide.
     pub max_line_chars: usize,
+    /// Maximum encoded image file size accepted for image preview.
+    pub max_image_file_size: u64,
+    /// Maximum source pixel count accepted for image preview.
+    pub max_image_pixels: u64,
+    /// Maximum edge length of a decoded preview image.
+    pub max_preview_image_edge: u32,
 }
 
 impl Default for PreviewConfig {
@@ -43,6 +49,9 @@ impl Default for PreviewConfig {
             fallback_lines: 50,
             max_total_lines: 500,
             max_line_chars: 500,
+            max_image_file_size: crate::preview::image_preview::DEFAULT_MAX_IMAGE_FILE_SIZE,
+            max_image_pixels: crate::preview::image_preview::DEFAULT_MAX_IMAGE_PIXELS,
+            max_preview_image_edge: crate::preview::image_preview::DEFAULT_MAX_PREVIEW_IMAGE_EDGE,
         }
     }
 }
@@ -253,6 +262,19 @@ impl PreviewService {
         output.truncated = truncated || selection_truncated;
         self.cache_store(path, key, query, selection_truncated, output.clone());
         output
+    }
+
+    /// Decodes an image from disk into bounded RGBA preview data.
+    pub fn load_image_preview(
+        &self,
+        path: &Path,
+    ) -> Result<crate::preview::ImagePreview, crate::preview::ImagePreviewError> {
+        crate::preview::load_image_preview(
+            path,
+            self.config.max_image_file_size,
+            self.config.max_image_pixels,
+            self.config.max_preview_image_edge,
+        )
     }
 
     /// Loads a file from disk and generates a preview.

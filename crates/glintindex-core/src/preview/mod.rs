@@ -47,12 +47,16 @@
 
 pub mod encoding;
 pub mod highlight;
+pub mod image_preview;
 pub mod loader;
 pub mod service;
 pub mod syntax;
 
 pub use encoding::{Encoding, EncodingResult};
 pub use highlight::HighlightedMatch;
+pub use image_preview::{
+    ImagePreview, ImagePreviewError, is_image_path, is_supported_path, load_image_preview,
+};
 pub use loader::{LoadConfig, LoadResult};
 pub use service::{
     PreviewConfig, PreviewLine, PreviewOutput, PreviewService, bounded_preview_slice,

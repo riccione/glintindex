@@ -13,7 +13,7 @@ use eframe::egui;
 
 use glintindex_core::{ApplicationService, PreviewService, SearchResult};
 
-use crate::preview_job::PreviewDispatcher;
+use crate::preview_job::{PreviewData, PreviewDispatcher};
 use crate::preview_model::PreviewModel;
 use crate::search;
 use crate::theme;
@@ -100,12 +100,16 @@ pub struct GlintApp {
     pub preview_model: Option<PreviewModel>,
     /// Monotonic version bumped whenever [`Self::preview_model`] changes.
     pub preview_model_version: u64,
+    /// Decoded image currently shown in the preview pane.
+    pub preview_image: Option<std::sync::Arc<glintindex_core::ImagePreview>>,
+    /// GPU texture uploaded for [`Self::preview_image`].
+    pub preview_texture: Option<egui::TextureHandle>,
     /// Cached egui layout for the current preview model, font size, and theme.
     pub preview_layout: Option<ui::preview::PreviewLayoutCache>,
     /// Background preview result channel (see [`crate::preview_job`]).
-    pub preview_rx: Option<mpsc::Receiver<(u64, PreviewModel)>>,
+    pub preview_rx: Option<mpsc::Receiver<(u64, PreviewData)>>,
     #[cfg(test)]
-    pub preview_tx: Option<mpsc::Sender<(u64, PreviewModel)>>,
+    pub preview_tx: Option<mpsc::Sender<(u64, PreviewData)>>,
     pub preview_dispatcher: Option<PreviewDispatcher>,
     /// Id of the selection owning the preview; workers tag responses
     /// with it so stale ones are dropped by the drain.
@@ -198,7 +202,7 @@ impl GlintApp {
         let preview_context_lines = service.config().clamped_preview_context_lines();
         let statistics = service.statistics().ok();
         let (search_tx, search_rx) = mpsc::channel::<(u64, glintindex_core::SearchResponse)>();
-        let (preview_tx, preview_rx) = mpsc::channel::<(u64, PreviewModel)>();
+        let (preview_tx, preview_rx) = mpsc::channel::<(u64, PreviewData)>();
         let (statistics_tx, statistics_rx) =
             mpsc::channel::<(u64, Result<glintindex_core::ApplicationStatistics, String>)>();
 
@@ -225,6 +229,8 @@ impl GlintApp {
             selected_index: None,
             selected_path: None,
             preview_model: None,
+            preview_image: None,
+            preview_texture: None,
             preview_model_version: 0,
             preview_layout: None,
             preview_rx: Some(preview_rx),
@@ -440,6 +446,23 @@ impl GlintApp {
 
         // Supersedes any current or in-flight preview.
         self.invalidate_preview();
+
+        // Image previews read the selected file directly so metadata-only
+        // images (and images with indexed EXIF text) both display.
+        if glintindex_core::is_image_path(&path) {
+            let Some(dispatcher) = self.preview_dispatcher.clone() else {
+                tracing::warn!("preview dispatcher not initialized");
+                return;
+            };
+            self.preview_loading = true;
+            dispatcher.submit_image(
+                self.preview_request_id,
+                self.preview_service.clone(),
+                path,
+                self.frame_ctx.clone(),
+            );
+            return;
+        }
 
         // Use indexed text when available for consistency with search
         // results, fall back to disk for edge cases; metadata-only files
