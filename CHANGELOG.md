@@ -1,3 +1,35 @@
+## [0.7.0] - 2026-12-24
+
+### Bug Fixes
+
+- *(gui)* Keep settings responsive during indexing
+- *(core)* Reclaim obsolete segment files after clear
+- *(metadata)* Compact database after clearing rows
+- *(core)* Drain writers before reclaiming cleared index files
+- *(gui)* Improve font size slider contrast and readout
+- *(gui)* Reserve gap between folder path and actions
+
+### Documentation
+
+- Document filename indexing and optional image metadata
+- Document image preview support
+
+### Features
+
+- *(core)* Index all filenames and add optional image metadata
+- *(cli)* Expose content formats and image metadata toggle
+- *(gui)* Configure image metadata extraction
+- *(core)* Run index clearing as a background task
+- *(gui)* Apply semantic light and dark theme tokens
+- *(gui)* Add segmented theme selector
+- *(gui)* Refine indexed folder rows and actions
+- *(gui)* Refine ignored pattern rows and controls
+- *(core)* Add bounded image preview decoding
+- *(gui)* Render image previews in preview pane
+
+### Miscellaneous Tasks
+
+- *(release)* Prepare release v0.7.0
 ## [0.6.0] - 2026-12-18
 
 ### Bug Fixes
@@ -34,6 +66,7 @@
 - Update dependencies in lock file
 - Update release workflow to the latest
 - *(release)* Prepare release v0.6.0
+- Update CHANGELOG
 
 ### Other
 
