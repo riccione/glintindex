@@ -588,16 +588,24 @@ fn indexed_folders_page(app: &mut GlintApp, ui: &mut egui::Ui) {
         && let Some(path) = rfd::FileDialog::new()
             .set_title("Select Folder to Index")
             .pick_folder()
-        && let Err(e) = app.service.add_folder(&path)
     {
-        tracing::warn!(
-            target: "glintindex::gui",
-            path = %path.display(),
-            error = %e,
-            "add folder failed"
-        );
+        match app.service.add_folder(&path) {
+            Ok(()) => app.indexed_folder_error = None,
+            Err(error) => {
+                tracing::warn!(
+                    target: "glintindex::gui",
+                    path = %path.display(),
+                    error = %error,
+                    "add folder failed"
+                );
+                app.indexed_folder_error = Some(error.to_string());
+            }
+        }
     }
 
+    if let Some(error) = &app.indexed_folder_error {
+        ui.colored_label(ui.visuals().error_fg_color, error);
+    }
     ui.add_space(8.0);
 
     let folders: Vec<(PathBuf, bool)> = app
@@ -680,7 +688,12 @@ fn indexed_folders_page(app: &mut GlintApp, ui: &mut egui::Ui) {
                             )
                             .clicked()
                             {
-                                let _ = app.service.remove_folder(&path);
+                                match app.service.remove_folder(&path) {
+                                    Ok(()) => app.indexed_folder_error = None,
+                                    Err(error) => {
+                                        app.indexed_folder_error = Some(error.to_string())
+                                    }
+                                }
                             }
 
                             ui.add_space(INDEXED_ROW_ACTION_GAP);
@@ -694,11 +707,17 @@ fn indexed_folders_page(app: &mut GlintApp, ui: &mut egui::Ui) {
                             )
                             .clicked()
                             {
-                                let _ = if enabled {
+                                let result = if enabled {
                                     app.service.disable_folder(&path)
                                 } else {
                                     app.service.enable_folder(&path)
                                 };
+                                match result {
+                                    Ok(()) => app.indexed_folder_error = None,
+                                    Err(error) => {
+                                        app.indexed_folder_error = Some(error.to_string())
+                                    }
+                                }
                             }
                         },
                     );

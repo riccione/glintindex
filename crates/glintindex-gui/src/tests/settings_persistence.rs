@@ -231,6 +231,27 @@ fn test_indexed_folders_page_renders_long_paths() {
 }
 
 #[test]
+fn test_indexed_folder_containment_error_is_renderable() {
+    let (mut app, tmp) = setup_test_app();
+    let parent = tmp.path().join("parent");
+    let child = parent.join("child");
+    std::fs::create_dir_all(&child).unwrap();
+    app.service.add_folder(&parent).unwrap();
+    let error = app.service.add_folder(&child).unwrap_err();
+    assert!(error.to_string().contains("covered by"));
+    app.indexed_folder_error = Some(error.to_string());
+    app.view = crate::app::View::Settings;
+    app.settings_page = crate::app::SettingsPage::IndexedFolders;
+
+    run_ui(&mut app, 2);
+    assert!(
+        app.indexed_folder_error
+            .as_deref()
+            .is_some_and(|message| message.contains("covered by"))
+    );
+}
+
+#[test]
 fn test_image_metadata_toggle_persists_through_service() {
     let (mut app, _tmp) = setup_test_app();
     assert!(!app.service.extract_image_metadata());
