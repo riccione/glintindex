@@ -288,6 +288,13 @@ impl AppConfig {
         self.indexed_folders.iter().filter(|f| f.enabled).collect()
     }
 
+    /// Returns enabled folders that are not covered by another enabled folder.
+    ///
+    /// This is the effective set used for scanning and filesystem watching.
+    pub fn effective_enabled_folders(&self) -> Vec<PathBuf> {
+        super::folders::effective_enabled_folders(&self.indexed_folders)
+    }
+
     /// Returns `true` if the given directory name matches an ignore pattern.
     pub fn is_ignored(&self, name: &str) -> bool {
         super::ignore::IgnoreMatcher::new(&self.ignored_folders).should_ignore_name(name, true)

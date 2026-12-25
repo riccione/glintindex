@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use crate::config::ExtensionSelection;
-use crate::config::{AppConfig, AppPaths, loader};
+use crate::config::{AppConfig, AppPaths, loader, validate_enabled_overlap};
 use crate::error::{GlintIndexError, Result};
 use crate::index::IndexService;
 use crate::model::{IndexedFolder, SearchQuery, SearchResponse};
@@ -222,7 +222,8 @@ impl ApplicationService {
         &self,
         reporter: &dyn ProgressReporter,
     ) -> Result<Vec<ScannerStatistics>> {
-        let enabled_count = self.config.enabled_folders().len();
+        let folders = self.config.effective_enabled_folders();
+        let enabled_count = folders.len();
         tracing::debug!(
             target: "glintindex::index",
             operation = "index",
@@ -242,12 +243,6 @@ impl ApplicationService {
                 .with_max_file_size(self.config.indexing.max_file_size_mb * 1024 * 1024)
                 .with_parser_timeout(self.config.indexing.parser_timeout_secs)
                 .with_image_metadata(self.config.indexing.extract_image_metadata);
-        let folders: Vec<PathBuf> = self
-            .config
-            .enabled_folders()
-            .into_iter()
-            .map(|f| f.path.clone())
-            .collect();
         let stats = scanner.scan_directories(&folders)?;
 
         tracing::debug!(
@@ -376,7 +371,8 @@ impl ApplicationService {
             return Ok(());
         }
 
-        let folder_count = self.config.enabled_folders().len();
+        let folders = self.config.effective_enabled_folders();
+        let folder_count = folders.len();
         tracing::debug!(
             target: "glintindex::watcher",
             operation = "watcher",
@@ -392,8 +388,8 @@ impl ApplicationService {
         .with_image_metadata(self.config.indexing.extract_image_metadata)
         .with_max_file_size(self.config.indexing.max_file_size_mb * 1024 * 1024);
 
-        for folder in self.config.enabled_folders() {
-            watcher.watch_dir(&folder.path)?;
+        for folder in &folders {
+            watcher.watch_dir(folder)?;
         }
 
         watcher.start()?;
@@ -462,6 +458,10 @@ impl ApplicationService {
             )));
         }
 
+        if let Err(message) = validate_enabled_overlap(&self.config.indexed_folders, &resolved) {
+            return Err(GlintIndexError::InvalidInput(message));
+        }
+
         self.config
             .indexed_folders
             .push(IndexedFolder::enabled(resolved));
@@ -510,18 +510,32 @@ impl ApplicationService {
             .canonicalize()
             .map_err(|e| GlintIndexError::InvalidInput(format!("cannot resolve path: {e}")))?;
 
-        let folder = self
+        let already_enabled = self
             .config
             .indexed_folders
-            .iter_mut()
+            .iter()
             .find(|f| f.path == resolved)
             .ok_or_else(|| {
                 GlintIndexError::InvalidInput(format!(
                     "folder not configured: {}",
                     resolved.display()
                 ))
-            })?;
+            })?
+            .enabled;
+        if already_enabled {
+            return Ok(());
+        }
 
+        if let Err(message) = validate_enabled_overlap(&self.config.indexed_folders, &resolved) {
+            return Err(GlintIndexError::InvalidInput(message));
+        }
+
+        let folder = self
+            .config
+            .indexed_folders
+            .iter_mut()
+            .find(|f| f.path == resolved)
+            .expect("folder existence checked above");
         folder.enabled = true;
         self.save_config()?;
         Ok(())
@@ -1203,6 +1217,26 @@ mod tests {
     }
 
     #[test]
+    fn index_all_skips_legacy_covered_child_root() {
+        let tmp = TempDir::new().unwrap();
+        let parent = tmp.path().join("parent");
+        let child = parent.join("child");
+        fs::create_dir_all(&child).unwrap();
+        fs::write(parent.join("one.txt"), "one").unwrap();
+        fs::write(child.join("two.txt"), "two").unwrap();
+
+        let folders = vec![
+            IndexedFolder::enabled(child),
+            IndexedFolder::enabled(parent),
+        ];
+        let config = indexed_folder_config(&tmp, folders);
+        let service = ApplicationService::new(config).unwrap();
+        let results = service.index_all().unwrap();
+        assert_eq!(results.len(), 1, "covered child is not scanned separately");
+        assert_eq!(service.statistics().unwrap().indexed_documents, 2);
+    }
+
+    #[test]
     fn clear_index_removes_documents() {
         let tmp = TempDir::new().unwrap();
         let scan_dir = tmp.path().join("scan");
@@ -1263,6 +1297,99 @@ mod tests {
                 .to_string()
                 .contains("already configured")
         );
+    }
+
+    #[test]
+    fn add_folder_rejects_child_covered_by_enabled_parent() {
+        let tmp = TempDir::new().unwrap();
+        let config_path = tmp.path().join("config.toml");
+        let parent = tmp.path().join("parent");
+        let child = parent.join("child");
+        fs::create_dir_all(&child).unwrap();
+        let parent = parent.canonicalize().unwrap();
+
+        let config = AppConfig {
+            indexed_folders: vec![IndexedFolder::enabled(parent)],
+            index_directory: tmp.path().join("index"),
+            ..Default::default()
+        };
+        crate::config::loader::save(&config_path, &config).unwrap();
+        let mut service = ApplicationService::with_config_path(&config_path).unwrap();
+
+        let error = service.add_folder(&child).unwrap_err().to_string();
+        assert!(error.contains("covered by"), "{error}");
+        assert_eq!(service.indexed_folders().len(), 1);
+    }
+
+    #[test]
+    fn add_folder_rejects_parent_of_enabled_child() {
+        let tmp = TempDir::new().unwrap();
+        let config_path = tmp.path().join("config.toml");
+        let parent = tmp.path().join("parent");
+        let child = parent.join("child");
+        fs::create_dir_all(&child).unwrap();
+        let child = child.canonicalize().unwrap();
+
+        let config = AppConfig {
+            indexed_folders: vec![IndexedFolder::enabled(child)],
+            index_directory: tmp.path().join("index"),
+            ..Default::default()
+        };
+        crate::config::loader::save(&config_path, &config).unwrap();
+        let mut service = ApplicationService::with_config_path(&config_path).unwrap();
+
+        let error = service.add_folder(&parent).unwrap_err().to_string();
+        assert!(error.contains("contains already enabled"), "{error}");
+        assert_eq!(service.indexed_folders().len(), 1);
+    }
+
+    #[test]
+    fn add_folder_allows_parent_of_disabled_child() {
+        let tmp = TempDir::new().unwrap();
+        let config_path = tmp.path().join("config.toml");
+        let parent = tmp.path().join("parent");
+        let child = parent.join("child");
+        fs::create_dir_all(&child).unwrap();
+        let child = child.canonicalize().unwrap();
+
+        let config = AppConfig {
+            indexed_folders: vec![IndexedFolder::disabled(child)],
+            index_directory: tmp.path().join("index"),
+            ..Default::default()
+        };
+        crate::config::loader::save(&config_path, &config).unwrap();
+        let mut service = ApplicationService::with_config_path(&config_path).unwrap();
+
+        service.add_folder(&parent).unwrap();
+        assert_eq!(service.indexed_folders().len(), 2);
+    }
+
+    #[test]
+    fn enabling_folders_rejects_new_overlaps() {
+        let tmp = TempDir::new().unwrap();
+        let config_path = tmp.path().join("config.toml");
+        let parent = tmp.path().join("parent");
+        let child = parent.join("child");
+        fs::create_dir_all(&child).unwrap();
+        let parent = parent.canonicalize().unwrap();
+        let child = child.canonicalize().unwrap();
+
+        let config = AppConfig {
+            indexed_folders: vec![
+                IndexedFolder::enabled(parent.clone()),
+                IndexedFolder::disabled(child.clone()),
+                IndexedFolder::disabled(tmp.path().join("other")),
+            ],
+            index_directory: tmp.path().join("index"),
+            ..Default::default()
+        };
+        crate::config::loader::save(&config_path, &config).unwrap();
+        let mut service = ApplicationService::with_config_path(&config_path).unwrap();
+        assert!(service.enable_folder(&child).is_err());
+
+        service.disable_folder(&parent).unwrap();
+        service.enable_folder(&child).unwrap();
+        assert!(service.enable_folder(&parent).is_err());
     }
 
     #[test]
@@ -1487,6 +1614,26 @@ mod tests {
         assert_eq!(status.watched_dirs.len(), 1);
         assert_eq!(status.watched_dirs[0], scan_dir);
 
+        service.stop_watching().unwrap();
+    }
+
+    #[test]
+    fn watcher_status_skips_covered_child_root() {
+        let tmp = TempDir::new().unwrap();
+        let parent = tmp.path().join("parent");
+        let child = parent.join("child");
+        fs::create_dir_all(&child).unwrap();
+        let parent_resolved = parent.canonicalize().unwrap();
+        let folders = vec![
+            IndexedFolder::enabled(child),
+            IndexedFolder::enabled(parent),
+        ];
+        let config = indexed_folder_config(&tmp, folders);
+        let mut service = ApplicationService::new(config).unwrap();
+
+        service.start_watching().unwrap();
+        let status = service.watcher_status();
+        assert_eq!(status.watched_dirs, vec![parent_resolved]);
         service.stop_watching().unwrap();
     }
 

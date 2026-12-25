@@ -296,11 +296,7 @@ impl TaskManager {
         // Clone what we need for the background thread
         let index_service = self.index_service.clone();
         let ignored_folders = config.ignored_folders.clone();
-        let enabled_folders: Vec<PathBuf> = config
-            .enabled_folders()
-            .into_iter()
-            .map(|f| f.path.clone())
-            .collect();
+        let enabled_folders = config.effective_enabled_folders();
         let commit_interval = config.commit_interval;
         let indexed_extensions = config.indexed_extensions.clone();
         let extract_image_metadata = config.indexing.extract_image_metadata;
