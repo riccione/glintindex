@@ -46,6 +46,12 @@ pub fn execute(config_path: &str, args: IndexArgs) -> Result<()> {
             let already_configured = config.indexed_folders.iter().any(|f| f.path == resolved);
 
             if !already_configured {
+                glintindex_core::config::validate_enabled_overlap(
+                    &config.indexed_folders,
+                    &resolved,
+                )
+                .map_err(anyhow::Error::msg)
+                .context("Failed to add folder")?;
                 config
                     .indexed_folders
                     .push(IndexedFolder::enabled(resolved.clone()));
@@ -235,6 +241,39 @@ mod tests {
         let config = loader::load(&config_path).unwrap();
         assert_eq!(config.indexed_folders.len(), 1);
         assert_eq!(config.indexed_folders[0].path, resolved);
+
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn folder_covered_by_enabled_parent_is_rejected() {
+        let dir = std::env::temp_dir().join("glintindex_index_covered_test");
+        let parent = dir.join("parent");
+        let child = parent.join("child");
+        fs::create_dir_all(&child).unwrap();
+        fs::write(child.join("file.txt"), "hello").unwrap();
+
+        let config_path = dir.join("index.toml");
+        let index_dir = dir.join("tantivy");
+        let resolved_parent = parent.canonicalize().unwrap();
+        let config = glintindex_core::config::AppConfig {
+            indexed_folders: vec![IndexedFolder::enabled(resolved_parent.clone())],
+            index_directory: index_dir,
+            ..Default::default()
+        };
+        loader::save(&config_path, &config).unwrap();
+
+        let args = IndexArgs {
+            folder: Some(child.to_str().unwrap().to_string()),
+        };
+        let error = execute(config_path.to_str().unwrap(), args).unwrap_err();
+        assert!(
+            format!("{error:#}").contains("covered by"),
+            "unexpected error: {error:#}"
+        );
+        let config = loader::load(&config_path).unwrap();
+        assert_eq!(config.indexed_folders.len(), 1);
+        assert_eq!(config.indexed_folders[0].path, resolved_parent);
 
         fs::remove_dir_all(&dir).ok();
     }
