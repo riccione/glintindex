@@ -302,7 +302,7 @@ glintindex
 Access settings via the Settings button in the toolbar:
 
 - **General**: Application information and fuzzy-search setting
-- **Indexed Folders**: Add, remove, enable, or disable indexed folders
+- **Indexed Folders**: Add, remove, enable, or disable indexed folders. Nested folders are rejected when they overlap another enabled folder; legacy overlaps are scanned only once
 - **Ignored Patterns**: Exclude files or directories by exact name or wildcard (`.*` for hidden names, `*.tmp`, `.*/` for hidden directories only)
 - **Appearance**: Theme selection, font size (8-32pt)
 - **File Formats**: Choose which extensions have contents extracted, add custom text extensions, enable optional EXIF image metadata, reset defaults, and trigger re-indexing
